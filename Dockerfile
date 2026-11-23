@@ -1,7 +1,7 @@
 # Base and uv are pinned by digest (multi-arch indexes; the server is arm64). To update,
 # resolve new digests with `docker buildx imagetools inspect <image>:<tag>`.
-FROM ghcr.io/astral-sh/uv:0.13.4@sha256:9f130421e930bfbdc563c00740466603f8723158e90297d07957c2294640262b AS uv
-FROM python:3.12-slim@sha256:a6e34c598f2467ed0e9a8d349809fcd8b5c603269512df273a0bb1784edc11b1
+FROM ghcr.io/astral-sh/uv:0.13.9@sha256:d3b601f0c7b118bc1753febf7c41cc80981df678445e0254284eecf84db79a7d AS uv
+FROM python:3.12-slim@sha256:5e2bdb1b0d542d5039cffb8181c65930093949194a65c365dfb1b0fe13a4fa5b
 
 COPY --from=uv /uv /usr/local/bin/uv
 
@@ -9,8 +9,10 @@ WORKDIR /app
 
 # curl: Coolify's deploy health check runs `curl http://localhost:8000/healthz` inside the
 # container and rolls back to the old container when it fails.
-RUN apt-get update && apt-get install -y --no-install-recommends curl \
-    && rm -rf /var/lib/apt/lists/*
+RUN apt-get update && apt-get upgrade -y \
+    && apt-get install -y --no-install-recommends curl \
+    && rm -rf /var/lib/apt/lists/* \
+    && python -m pip uninstall -y pip
 
 # The app runs as an unprivileged user. Its persistent volume (/app/data) must be owned
 # by this uid: chown -R 10001:10001 the volume once when moving from a root image.
