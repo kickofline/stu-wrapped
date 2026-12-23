@@ -20,6 +20,7 @@ import app
 import appattest
 import dining
 import mailbox
+import reports
 import state
 from scraper import LoginFailed
 
@@ -82,7 +83,7 @@ class DiningTests(unittest.TestCase):
             (state, "DB_FILE", os.path.join(self.tmp.name, "state.db")),
             (analytics, "DB_FILE", os.path.join(self.tmp.name, "analytics.db")),
             (analytics, "SALT_FILE", os.path.join(self.tmp.name, "salt")), (analytics, "_salt", None),
-            (dining, "fetch_activity", self.fetch), (dining, "_unproven", []), (appattest, "ROOT", self.apple.root)]:
+            (dining, "fetch_activity", self.fetch), (dining, "_unproven", []), (reports, "_recent", []), (appattest, "ROOT", self.apple.root)]:
             patch = mock.patch.object(target, name, value)
             patch.start()
             self.addCleanup(patch.stop)
@@ -274,6 +275,24 @@ class DiningTests(unittest.TestCase):
         codes = [self.client.post("/api/app/devices").status_code for _ in range(dining.UNPROVEN_LIMIT + 1)]
         self.assertEqual(codes[-2:], [201, 503])
         self.assertEqual(self._connect().status_code, 201)
+
+
+    def test_reports_from_the_app_are_counted(self):
+        report = {"page": "schedule", "problem": "Schedule courses not found", "app": "1.2.0 (202612232100)", "ios": "26.2",
+                  "layout": "listtable 12x10, table 3x2; Seq#, Time Slot"}
+        for _ in range(3):
+            self.assertEqual(self.client.post("/api/app/reports", json=report).status_code, 204)
+        got = self.client.get("/api/app/reports").get_json()
+        self.assertEqual([(r["page"], r["count"]) for r in got], [("schedule", 3)])
+        for bad in [None, [], {}, {**report, "layout": "<b>x</b>"}, {**report, "page": "a" * 99}, {**report, "ios": 26}]:
+            self.assertEqual(self.client.post("/api/app/reports", json=bad).status_code, 400)
+        with mock.patch.object(reports, "LIMIT", 4):
+            self.assertEqual(self.client.post("/api/app/reports", json=report).status_code, 204)
+            self.assertEqual(self.client.post("/api/app/reports", json=report).status_code, 400)
+        with mock.patch.object(reports, "MAX_KINDS", 2):
+            for name in ("a", "b", "c"):
+                self.client.post("/api/app/reports", json={**report, "page": name})
+        self.assertEqual(len(self.client.get("/api/app/reports").get_json()), 2)
 
 
 if __name__ == "__main__":

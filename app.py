@@ -24,6 +24,7 @@ import analytics
 import appattest
 import dining
 import og_image
+import reports
 import state
 from insights import NOT_SPOTS, flex_paid, parse_when, spot_name, time_insights
 from social import (campus_activity, campus_medals, campus_percentiles, campus_wrapped, dining_badges,
@@ -908,6 +909,17 @@ def _app_inbox(student: str | None):
 def api_app_disconnect():
     dining.disconnect(_app_phone())
     return "", 204
+
+
+@app.post("/api/app/reports")
+def api_app_report():
+    return ("", 204) if reports.add(request.get_json(silent=True)) else (jsonify({"error": "not recorded"}), 400)
+
+
+@app.get("/api/app/reports")
+def api_app_reports():
+    """Open to anyone: nothing in a report is about a person."""
+    return jsonify(reports.latest())
 
 
 @app.get("/api/app/dining")

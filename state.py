@@ -1,6 +1,7 @@
 """SQLite store for short-lived request state that must survive restarts and deploys:
 Wrapped jobs (jobs.py), one-time "Open in Safari" handoff links (app.py), and the
-iPhone app's connections and latest dining snapshots (dining.py)."""
+iPhone app's connections and latest dining snapshots (dining.py) and its error reports
+(reports.py)."""
 import os
 import sqlite3
 
@@ -48,6 +49,17 @@ CREATE TABLE IF NOT EXISTS dining (
     updated REAL,
     attempted REAL NOT NULL,
     error TEXT
+);
+CREATE TABLE IF NOT EXISTS app_reports (  -- INFO pages the iPhone app couldn't read (reports.py)
+    page TEXT NOT NULL,
+    problem TEXT NOT NULL,
+    app TEXT NOT NULL,
+    ios TEXT NOT NULL,
+    layout TEXT NOT NULL,
+    first_seen REAL NOT NULL,
+    last_seen REAL NOT NULL,
+    count INTEGER NOT NULL,
+    PRIMARY KEY (page, problem, app, layout)
 );
 """
 
