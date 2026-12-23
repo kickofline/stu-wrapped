@@ -266,6 +266,78 @@ class DiningTests(unittest.TestCase):
         body = self._dining(token).json
         self.assertEqual((body["status"], body["error"]), ("disconnected", "login_failed"))
         self.assertEqual(body["dining"]["flex"]["balance"], 180.25)
+        # The same phone is one step from working again, at an address that was never used before.
+        self.fetch.side_effect = None
+        self.fetch.return_value = activity(balance=42.0)
+        self.assertRegex(body["guest_email"], r"^[a-z0-9]{20}@stu\.exposed$")
+        self.assertEqual(self._invite(body["guest_email"]), 200)
+        self._settle()
+        body = self._dining(token).json
+        self.assertEqual((body["status"], body["dining"]["flex"]["balance"]), ("ready", 42.0))
+
+    def _refuse(self, *refused):
+        def fetch(username, password, *dates):
+            if password in refused:
+                raise LoginFailed("no")
+            return activity(balance=42.0)
+        self.fetch.side_effect = fetch
+
+    def _until_settled(self, token):
+        for _ in range(10):
+            body = self._dining(token).json
+            self._settle()
+            if body["status"] != "loading":
+                return body
+        self.fail("still loading")
+
+    def test_connecting_skips_every_saved_login_that_no_longer_works(self):
+        for i, password in enumerate(["works", "dead", "dead"]):
+            self._website_login(f"site0{i}", received=f"2026-10-0{i + 1}T00:00:00")
+            mailbox.save_credentials(f"site0{i}", {**mailbox.load_credentials(f"site0{i}"), "password": password})
+        self._refuse("dead")
+        token = self._connect().json["token"]
+        self._settle()
+        body = self._until_settled(token)
+        self.assertEqual((body["status"], body["guest_email"]), ("ready", None))
+        self.assertEqual(body["dining"]["flex"]["balance"], 42.0)
+
+        # Once none of them work, the phone goes to setup, not to an error.
+        self._refuse("dead", "works")
+        token = self._connect().json["token"]
+        self._settle()
+        self._refresh(token)
+        body = self._until_settled(token)
+        self.assertRegex(body["guest_email"], r"^[a-z0-9]{20}@stu\.exposed$")
+        self.assertEqual(os.listdir(mailbox.CREDENTIALS_DIR), [])
+
+    def test_a_first_connection_to_a_dead_login_goes_to_setup(self):
+        self._website_login()
+        self._refuse("p")
+        token = self._connect().json["token"]
+        self._settle()
+        body = self._until_settled(token)
+        self.assertEqual((body["status"], body["error"], body["dining"]), ("waiting", None, None))
+        self.assertIsNotNone(body["guest_email"])
+
+    def test_a_phone_that_proved_nothing_never_moves_to_a_saved_login(self):
+        made = self.client.post("/api/app/devices").json
+        self._invite(made["guest_email"])
+        self._settle()
+        self._website_login()
+        self._refuse("hunter2")
+        body = self._refresh(made["token"])
+        self.assertEqual(body["status"], "disconnected")
+        self.assertNotIn(body["guest_email"], (None, made["guest_email"]))
+
+    def test_a_login_the_website_removed_leads_to_setup(self):
+        self._website_login()
+        token = self._connect().json["token"]
+        self._settle()
+        mailbox.delete_credentials("abc123")
+        body = self._dining(token).json
+        self.assertEqual((body["status"], body["dining"]["flex"]["balance"]), ("disconnected", 180.25))
+        self.assertEqual(self._dining(token).json["guest_email"], body["guest_email"])  # and stays put
+        self.assertIsNotNone(body["guest_email"])
 
     def test_an_empty_read_never_replaces_a_good_snapshot_of_the_semester(self):
         self._website_login()

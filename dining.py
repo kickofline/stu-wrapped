@@ -87,7 +87,12 @@ def student_from_username(username) -> str | None:
 def saved_login(username: str) -> str | None:
     """The inbox with this student's newest saved guest login. Both the ID and the email must
     match what an earlier run read from the student's own Flex statement."""
-    username, best = username.strip().lower(), None
+    username = username.strip().lower()
+    return _newest_login(student_id=username[3:], email=f"{username}@obu.edu")
+
+
+def _newest_login(**owner) -> str | None:
+    best = None
     try:
         files = os.listdir(mailbox.CREDENTIALS_DIR)
     except FileNotFoundError:
@@ -95,7 +100,7 @@ def saved_login(username: str) -> str | None:
     for name in files:
         tag = name.removesuffix(".json")
         login = load_credentials(tag) if name.endswith(".json") and mailbox.is_tag(tag) else None
-        if (login and login.get("student_id") == username[3:] and login.get("email") == f"{username}@obu.edu"
+        if (login and all(login.get(key) == value for key, value in owner.items())
                 and (best is None or (login.get("received_at") or "") > best[0])):
             best = (login.get("received_at") or "", tag)
     return best[1] if best else None
@@ -163,6 +168,31 @@ def disconnect(phone: dict) -> None:
             delete_credentials(phone["tag"])
             if phone["student"]:
                 nightly.forget(phone["student"])
+
+
+def _replace_login(tag: str) -> None:
+    """The guest login behind this inbox is gone. A phone that proved who its student is moves to
+    their next saved login. Any other gets a new inbox, so adding that guest is all that's left."""
+    with closing(state.connect()) as con:
+        read = con.execute("SELECT * FROM dining WHERE tag = ?", (tag,)).fetchone()
+        for phone in con.execute("SELECT * FROM devices WHERE tag = ?", (tag,)).fetchall():
+            student = phone["student"]
+            other = _newest_login(student_id=student) if student and not phone["owns_login"] else None
+            inbox = other or mailbox.new_tag(mailbox.APP_TAG_LENGTH)
+            con.execute("UPDATE devices SET tag = ?, owns_login = ?, created = ? WHERE token_hash = ?",
+                        (inbox, int(not other), time.time(), phone["token_hash"]))
+            if not other and read and read["snapshot"] and read["student"] == student:
+                con.execute("INSERT INTO dining (tag, snapshot, student, updated, attempted, error) "
+                            "VALUES (?, ?, ?, ?, ?, 'login_failed')",
+                            (inbox, read["snapshot"], student, read["updated"], read["attempted"]))
+        con.execute("DELETE FROM dining WHERE tag = ?", (tag,))
+
+
+def check_login(phone: dict) -> None:
+    """The website may have removed the login this phone was using."""
+    with _lock:
+        if not phone["owns_login"] and load_credentials(phone["tag"]) is None:
+            _replace_login(phone["tag"])
 
 
 # ── Reading the account ──────────────────────────────────────────────────────
@@ -243,6 +273,7 @@ def _save(tag: str, invite: dict, data: dict | None, error: str | None, student:
             return
         if error == "login_failed":
             delete_credentials(tag)
+            return _replace_login(tag)
         now = time.time()
         with closing(state.connect()) as con:
             if student:
@@ -335,25 +366,27 @@ def new_login(tag: str) -> None:
 
 
 def status(phone: dict) -> dict | None:
-    """waiting (for the guest invite), loading, ready, error, or disconnected (login refused or removed).
-    None when the phone has been forgotten."""
-    tag = phone["tag"]
+    """waiting (for the guest invite), loading, ready, error, or disconnected (the login is gone and
+    the numbers are old). None when the phone has been forgotten. `guest_email` is the address to
+    add as a guest; a website inbox address is the key to that browser's login, so it stays None."""
     # One query, so a phone cut off a moment ago can't get what was read for the student who replaced it.
     with closing(state.connect()) as con:
         row = con.execute(
-            "SELECT dining.* FROM devices LEFT JOIN dining ON dining.tag = devices.tag "
+            "SELECT devices.tag AS inbox, devices.owns_login, dining.* FROM devices LEFT JOIN dining ON dining.tag = devices.tag "
             "AND (dining.student IS NULL OR devices.student IS NULL OR dining.student = devices.student) "
             "WHERE devices.token_hash = ?", (phone["token_hash"],)).fetchone()
     if row is None:
         return None
-    row, invite = (dict(row) if row["tag"] else {}), load_credentials(tag)
+    inbox, owns_login = row["inbox"], row["owns_login"]
+    row, invite = (dict(row) if row["tag"] else {}), load_credentials(inbox)
     if invite is None:
         name = "disconnected" if row else "waiting"
-    elif tag in _running:
+    elif inbox in _running:
         name = "loading"
     elif row.get("error"):
         name = "error"
     else:
         name = "ready" if row.get("snapshot") else "loading"
     return {"status": name, "error": row.get("error"), "updated": row.get("updated"),
+            "guest_email": mailbox.inbox_address(inbox) if owns_login else None,
             "dining": json.loads(row["snapshot"]) if row.get("snapshot") else None}

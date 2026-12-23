@@ -1021,18 +1021,17 @@ def api_app_reports():
 @app.get("/api/app/dining")
 def api_app_dining():
     """The latest snapshot. ?refresh=1 reads Flex Bucks again first (at most every 5 minutes)."""
+    dining.check_login(_app_phone())
     phone = _app_phone()
-    tag = phone["tag"]
     if request.args.get("refresh") == "1" or not (dining.status(phone) or {}).get("dining"):
-        _refresh_dining(tag)
-    # A website inbox address is the key to that browser's login, so the app never sees one.
+        _refresh_dining(phone["tag"])
     report = dining.status(phone)
     if report is None:
         abort(401)
     if report["dining"]:
         _, _, label, ended = _semester_dates()
         report["dining"] = dining.as_of(report["dining"], label, ended)
-    return jsonify({**report, "guest_email": inbox_address(tag) if phone["owns_login"] else None})
+    return jsonify(report)
 
 
 @app.get("/results/<share_id>")
