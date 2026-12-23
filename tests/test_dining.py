@@ -6,7 +6,7 @@ import tempfile
 import threading
 import time
 import unittest
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from unittest import mock
 
 import cbor2
@@ -259,6 +259,16 @@ class DiningTests(unittest.TestCase):
         self.assertIsNone(dining.status(phone)["dining"])
         dining.disconnect(phone)
         self.assertIsNone(dining.status(phone))
+
+    def test_the_week_is_an_even_share_of_what_was_left_on_sunday(self):
+        bought = lambda day, paid: {"date": f"Oct {day}, 2026 12:05PM", "items": [], "total": paid}
+        with mock.patch.object(dining, "flex_paid", lambda p: p["total"]):
+            # Wednesday, Oct 7. Sunday was Oct 4, and 32 days later makes five weeks from Sunday.
+            got = dining.week([bought(3, 50.0), bought(4, 6.0), bought(6, 4.0)], 90.0, {"days_left": 32}, date(2026, 10, 7))
+            self.assertEqual(got, {"week_budget": 20.0, "week_spent": 10.0})
+            # In the last week, everything left is this week's.
+            self.assertEqual(dining.week([], 12.0, {"days_left": 2}, date(2026, 10, 7))["week_budget"], 12.0)
+            self.assertIsNone(dining.week([], 12.0, None, date(2026, 10, 7))["week_budget"])
 
     def test_setups_without_proof_are_limited(self):
         codes = [self.client.post("/api/app/devices").status_code for _ in range(dining.UNPROVEN_LIMIT + 1)]

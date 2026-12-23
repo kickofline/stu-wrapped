@@ -19,7 +19,7 @@ import threading
 import time
 import traceback
 from contextlib import closing
-from datetime import date
+from datetime import date, timedelta
 
 import mailbox
 import state
@@ -162,7 +162,20 @@ def disconnect(phone: dict) -> None:
 
 # ── Reading the account ──────────────────────────────────────────────────────
 
-def snapshot(purchases: list, swipes: list, balances: dict, weekly: list, year: int, plan: dict | None) -> dict:
+def week(purchases: list, balance: float, plan: dict | None, today: date) -> dict:
+    """This week's share of the Flex there was on Sunday, spread evenly to the end of the
+    semester, and what has been spent since."""
+    if not plan or not balance or not plan.get("days_left"):
+        return {"week_budget": None, "week_spent": None}
+    since = (today.weekday() + 1) % 7
+    sunday = today - timedelta(days=since)
+    spent = round(sum(flex_paid(p) for p in purchases
+                      if (when := parse_when(p.get("date", ""), today.year)) and when.date() >= sunday), 2)
+    weeks = max(1, (plan["days_left"] + since) / 7)
+    return {"week_budget": round((balance + spent) / weeks, 2), "week_spent": spent}
+
+
+def snapshot(purchases: list, swipes: list, balances: dict, weekly: list, today: date, plan: dict | None) -> dict:
     """What the app shows. `purchases` are Flex purchases only; `plan` is app._flex_plan's pace,
     None between semesters."""
     flex = [amount for name, amount in balances.items() if "flex" in name.lower()]
@@ -173,7 +186,7 @@ def snapshot(purchases: list, swipes: list, balances: dict, weekly: list, year: 
     highest = max((round((p.get("balance_after") or 0) + flex_paid(p), 2) for p in purchases), default=0)
     recent = []
     for event, amount in [(p, flex_paid(p)) for p in purchases] + [(s, None) for s in swipes]:
-        when = parse_when(event.get("date", ""), year)
+        when = parse_when(event.get("date", ""), today.year)
         if when:
             items = [expand_name(i["name"]) for i in event.get("items") or [] if i.get("unit_price")]
             recent.append({"at": when.isoformat(timespec="minutes"), "place": spot_name(event["location"]),
@@ -184,6 +197,7 @@ def snapshot(purchases: list, swipes: list, balances: dict, weekly: list, year: 
             "balance": balance, "started_with": max(balance, round(balance + spent, 2), highest), "spent": spent,
             **{key: (plan or {}).get(key) for key in
                ("end", "days_left", "per_week", "pace_per_week", "projected_left", "runs_out", "ran_out")},
+            **week(purchases, balance, plan, today),
         } if flex else None,
         "meals": [{"name": name, "left": int(left), "weekly": name in weekly}
                   for name, left in balances.items() if "meal" in name.lower()],
@@ -239,7 +253,7 @@ def _read_once(tag: str, invite: dict, dates, make_plan, slots) -> None:
         purchases = [p for page in pages if "flex" in page["account"].lower() for p in parse_transactions(page["html"])]
         plan = make_plan(purchases, {"balances": balances, "startdate": start, "enddate": end}, swipes)
         _save(tag, invite, snapshot(purchases, swipes, balances, weekly_meal_plans(pages),
-                                    date.fromisoformat(start).year, plan), None, statement_student_id(pages))
+                                    date.fromisoformat(end), plan), None, statement_student_id(pages))
     except LoginFailed:
         _save(tag, invite, None, "login_failed")
     except LoginLimited:
