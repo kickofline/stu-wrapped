@@ -5,7 +5,8 @@ Each browser gets a random tag (kept in a cookie). The student invites
 the raw invite to /api/inbound, which parses it here and stores the guest login
 under that tag so the same browser can re-run later without inviting again.
 Tags are 6 characters from a-z and 0-9 (2.2 billion of them): short enough to
-type, and a new tag is never one that already has a saved login.
+type, and a new tag is never one that already has a saved login. The iPhone app fills
+its address in for the student, so its tags are 20 characters and can't be guessed.
 """
 import json
 import os
@@ -21,8 +22,9 @@ DOMAIN = "stu.exposed"
 CREDENTIALS_DIR = os.path.join(os.path.dirname(__file__), "data", "credentials")
 
 TAG_ALPHABET = "abcdefghijklmnopqrstuvwxyz0123456789"
-_TAG_RE = re.compile(r"^[a-z0-9]{6}$")
-_RECIPIENT_RE = re.compile(r"(?:^|[<\s])([a-z0-9]{6})@", re.IGNORECASE)
+APP_TAG_LENGTH = 20
+_TAG_RE = re.compile(r"^[a-z0-9]{6}(?:[a-z0-9]{14})?$")
+_RECIPIENT_RE = re.compile(r"(?:^|[<\s])([a-z0-9]{6}(?:[a-z0-9]{14})?)@", re.IGNORECASE)
 # Atrium's guest invites come from this address only; its DMARC policy is quarantine.
 INVITE_SENDER = "noreply@atriumcampus.com"
 _USERNAME_RE = re.compile(r"(?:username|login)\s*:\s*(\S+)", re.IGNORECASE)
@@ -30,12 +32,18 @@ _PASSWORD_RE = re.compile(r"password\s*:\s*(\S+)", re.IGNORECASE)
 _NAME_RE = re.compile(r"\bname\s*:\s*([A-Za-z][A-Za-z .'-]*?)\s*(?:https?://|\n|$)", re.IGNORECASE)
 
 
-def new_tag() -> str:
-    return "".join(secrets.choice(TAG_ALPHABET) for _ in range(6))
+def new_tag(length: int = 6) -> str:
+    return "".join(secrets.choice(TAG_ALPHABET) for _ in range(length))
 
 
 def is_tag(value: str | None) -> bool:
     return bool(value) and bool(_TAG_RE.fullmatch(value))
+
+
+def is_browser_tag(value: str | None) -> bool:
+    """A tag that can stand for a browser. An app inbox never can: its address is on the
+    student's Flex guest list, so knowing it must not open anything here."""
+    return is_tag(value) and len(value) != APP_TAG_LENGTH
 
 
 def inbox_address(tag: str) -> str:

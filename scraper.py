@@ -156,8 +156,8 @@ def obu_email(name: str, student_id: str) -> str:
     return f"{prefix}{student_id}@obu.edu"
 
 
-def student_identity(pages: list[dict], name: str | None) -> dict[str, str]:
-    """The canonical ID/email exposed in every Atrium statement page.
+def statement_student_id(pages: list[dict]) -> str:
+    """The canonical student ID exposed in every Atrium statement page.
 
     Every page must agree. The masked ``Account Number: XX###`` is deliberately
     ignored because it collides across students.
@@ -173,7 +173,12 @@ def student_identity(pages: list[dict], name: str | None) -> dict[str, str]:
             ids.add(match.group(1))
     if len(ids) != 1:
         raise ValueError(f"Atrium statements exposed {len(ids)} distinct student IDs")
-    student_id = ids.pop()
+    return ids.pop()
+
+
+def student_identity(pages: list[dict], name: str | None) -> dict[str, str]:
+    """The canonical ID, and the OBU email it implies for this name."""
+    student_id = statement_student_id(pages)
     return {"student_id": student_id, "email": obu_email(name or "", student_id)}
 
 

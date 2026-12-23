@@ -1,5 +1,6 @@
 """SQLite store for short-lived request state that must survive restarts and deploys:
-Wrapped jobs (jobs.py) and one-time "Open in Safari" handoff links (app.py)."""
+Wrapped jobs (jobs.py), one-time "Open in Safari" handoff links (app.py), and the
+iPhone app's connections and latest dining snapshots (dining.py)."""
 import os
 import sqlite3
 
@@ -28,6 +29,26 @@ CREATE TABLE IF NOT EXISTS handoffs (
     expires REAL NOT NULL          -- unix time
 );
 CREATE INDEX IF NOT EXISTS handoffs_expires ON handoffs (expires);
+CREATE TABLE IF NOT EXISTS devices (
+    token_hash TEXT PRIMARY KEY,   -- sha256 of the token the phone keeps
+    tag TEXT NOT NULL,
+    student TEXT,                  -- five-digit ID this phone may read; set by the first read if unproven
+    owns_login INTEGER NOT NULL,   -- 1 when the inbox was made for the app
+    created REAL NOT NULL          -- unix time
+);
+CREATE INDEX IF NOT EXISTS devices_tag ON devices (tag);
+CREATE TABLE IF NOT EXISTS used_challenges (
+    hash TEXT PRIMARY KEY,
+    expires REAL NOT NULL
+);
+CREATE TABLE IF NOT EXISTS dining (
+    tag TEXT PRIMARY KEY,
+    snapshot TEXT,                 -- latest dining.snapshot, JSON
+    student TEXT,                  -- whose statement it came from
+    updated REAL,
+    attempted REAL NOT NULL,
+    error TEXT
+);
 """
 
 

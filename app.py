@@ -21,6 +21,8 @@ load_dotenv()
 
 import analysis
 import analytics
+import appattest
+import dining
 import og_image
 import state
 from insights import NOT_SPOTS, flex_paid, parse_when, spot_name, time_insights
@@ -29,7 +31,7 @@ from social import (campus_activity, campus_medals, campus_percentiles, campus_w
                     summary_highlights, tiger_express, treat_counts)
 from jobs import (claim, claim_waiting, cleanup_old_jobs, fail, finish, get_job,
                   job_for, running_jobs, update_progress)
-from mailbox import (delete_credentials, inbox_address, is_atrium_invite, is_tag,
+from mailbox import (APP_TAG_LENGTH, delete_credentials, inbox_address, is_atrium_invite, is_browser_tag,
                      load_credentials, new_tag, parse_invite, save_credentials,
                      tag_from_recipient)
 from name_map import expand_name
@@ -249,7 +251,7 @@ def _is_owner(meta: dict | None) -> bool:
         return True
     tag = request.cookies.get(INBOX_COOKIE)
     owner_visitor = meta.get("owner_visitor")
-    return bool(is_tag(tag) and owner_visitor
+    return bool(is_browser_tag(tag) and owner_visitor
                 and hmac.compare_digest(analytics.visitor_id(tag), owner_visitor))
 
 
@@ -662,7 +664,7 @@ def handoff(token):
         return resp
     tag, app_name = entry["tag"], entry["app"]
     current = request.cookies.get(INBOX_COOKIE)
-    if is_tag(current) and current != tag and load_credentials(current):
+    if is_browser_tag(current) and current != tag and load_credentials(current):
         return resp
     _set_cookie(resp, INBOX_COOKIE, tag)
     analytics.record("browser_handoff", visitor=analytics.visitor_id(tag), from_app=app_name)
@@ -682,7 +684,7 @@ def healthz():
 @app.get("/")
 def index():
     tag = request.cookies.get(INBOX_COOKIE)
-    new_visitor = not is_tag(tag)
+    new_visitor = not is_browser_tag(tag)
     if new_visitor:
         tag = _new_inbox_tag()
     vs_id = request.args.get("vs")
@@ -723,7 +725,7 @@ def index():
 def switch_account():
     """Forget this browser's saved Flex guest login and start over with a fresh inbox."""
     tag = request.cookies.get(INBOX_COOKIE)
-    if is_tag(tag):
+    if is_browser_tag(tag):
         delete_credentials(tag)
     resp = redirect(url_for("index"))
     _set_cookie(resp, INBOX_COOKIE, _new_inbox_tag())
@@ -753,7 +755,7 @@ def campus_page():
 def start():
     cleanup_old_jobs()
     tag = request.cookies.get(INBOX_COOKIE)
-    if not is_tag(tag):
+    if not is_browser_tag(tag):
         flash("Your browser didn't keep our cookie. Enable cookies and try again.", "error")
         return redirect(url_for("index"))
 
@@ -810,6 +812,8 @@ def api_inbound():
 
     recipient = request.headers.get("X-Envelope-To", "")
     tag = tag_from_recipient(recipient)
+    if tag and len(tag) == APP_TAG_LENGTH and not dining.connected(tag):
+        tag = None  # the app disconnected, so nobody is waiting for this login
     if not tag:
         _log(f"[inbound] ignoring mail for unknown recipient {recipient!r}")
         analytics.record("invite_rejected", reason="unknown_recipient")
@@ -834,8 +838,90 @@ def api_inbound():
     woken = claim_waiting(tag)
     for job_id in woken:
         _start_job(job_id, tag, invite)
+    if dining.connected(tag):
+        dining.new_login(tag)
+        _refresh_dining(tag)
     _log(f"[inbound] stored invite for inbox {tag[:2]}..., started {len(woken)} waiting run(s)")
     return jsonify({"ok": True})
+
+
+# ── Better INFO for iPhone (dining.py) ───────────────────────────────────────
+
+def _refresh_dining(tag: str) -> None:
+    dining.refresh(tag, _semester_dates(), _flex_plan, _SCRAPE_SLOTS)
+
+
+def _app_phone() -> dict:
+    phone = dining.device(request.headers.get("Authorization"))
+    if phone is None:
+        abort(Response('{"error": "unknown device"}', 401, mimetype="application/json"))
+    return phone
+
+
+@app.post("/api/app/challenge")
+def api_app_challenge():
+    return jsonify({"challenge": dining.new_challenge(app.secret_key)})
+
+
+@app.post("/api/app/connect")
+def api_app_connect():
+    """Connect a phone. `client_data` is JSON {challenge, username}: the INFO username the app just
+    signed in with, attested by Apple to come from the real app. That student's saved guest login is
+    used when there is one; otherwise the phone gets an inbox to add as a guest."""
+    data = request.get_json(silent=True)
+    data = data if isinstance(data, dict) else {}
+    parts = [data.get(key) for key in ("attestation", "key_id", "client_data")]
+    if not all(isinstance(part, str) for part in parts):
+        return jsonify({"error": "bad request"}), 400
+    attestation, key_id, client_data = parts
+    try:
+        appattest.verify(attestation, key_id, client_data.encode())
+        claim = json.loads(client_data)
+        student = dining.student_from_username(claim["username"])
+        if student is None or not dining.use_challenge(claim["challenge"], app.secret_key):
+            raise appattest.NotAttested("claim")
+    except (appattest.NotAttested, ValueError, KeyError, TypeError) as exc:
+        _log(f"[dining] connection refused: {exc}")
+        return jsonify({"error": "not verified"}), 403
+    token = dining.link(claim["username"])
+    if token:
+        _refresh_dining(dining.device(f"Bearer {token}")["tag"])
+        return jsonify({"token": token, "guest_email": None}), 201
+    return _app_inbox(student)
+
+
+@app.post("/api/app/devices")
+def api_app_register():
+    """An inbox for a phone that couldn't prove who it is. It reads nothing until its own guest
+    invite arrives."""
+    return _app_inbox(None)
+
+
+def _app_inbox(student: str | None):
+    made = dining.register(student)
+    if made is None:
+        return jsonify({"error": "busy"}), 503
+    return jsonify({"token": made[0], "guest_email": inbox_address(made[1])}), 201
+
+
+@app.delete("/api/app/devices")
+def api_app_disconnect():
+    dining.disconnect(_app_phone())
+    return "", 204
+
+
+@app.get("/api/app/dining")
+def api_app_dining():
+    """The latest snapshot. ?refresh=1 reads Flex Bucks again first (at most every 5 minutes)."""
+    phone = _app_phone()
+    tag = phone["tag"]
+    if request.args.get("refresh") == "1" or not (dining.status(phone) or {}).get("dining"):
+        _refresh_dining(tag)
+    # A website inbox address is the key to that browser's login, so the app never sees one.
+    report = dining.status(phone)
+    if report is None:
+        abort(401)
+    return jsonify({**report, "guest_email": inbox_address(tag) if phone["owns_login"] else None})
 
 
 @app.get("/results/<share_id>")
