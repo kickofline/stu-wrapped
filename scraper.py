@@ -261,6 +261,11 @@ def weekly_meal_plans(pages) -> list[str]:
     return weekly
 
 
+def flex_purchases(pages) -> list[dict]:
+    """Purchases on the Flex accounts only, leaving out others like "Ouachita Dollars"."""
+    return [p for page in pages if "flex" in page["account"].lower() for p in parse_transactions(page["html"])]
+
+
 def _safe_float(td):
     if td is None:
         return None

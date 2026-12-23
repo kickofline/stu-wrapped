@@ -22,7 +22,7 @@ import dining
 import mailbox
 import reports
 import state
-from scraper import LoginFailed
+from scraper import LoginFailed, NoAccounts
 
 
 def flex_page(student="12345"):
@@ -39,6 +39,11 @@ def activity(student="12345", balance=180.25):
              {"account": "Resident Meals", "html": '<table><td class="jsa_desc">Automated Reset</td></table>'}]
     return ([], [{"date": "Oct 4, 2026 6:00PM", "location": "Commons 1"}],
             {"Resident Flex": balance, "Tiger Cash": 50.0, "Resident Meals": 11.0}, pages)
+
+
+# After finals Atrium lists only the account that isn't a meal plan, with no rows.
+EMPTY = ([], [], {"Ouachita Dollars": 0.0},
+         [{"account": "Ouachita Dollars", "html": flex_page()["html"].split("<table>")[0]}])
 
 
 class FakeApple:
@@ -74,6 +79,7 @@ class FakeApple:
 
 class DiningTests(unittest.TestCase):
     def setUp(self):
+        self._on(date(2026, 10, 5))
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.apple = FakeApple()
@@ -81,6 +87,7 @@ class DiningTests(unittest.TestCase):
         for target, name, value in [
             (mailbox, "CREDENTIALS_DIR", os.path.join(self.tmp.name, "credentials")),
             (state, "DB_FILE", os.path.join(self.tmp.name, "state.db")),
+            (app, "ARCHIVE_DIR", os.path.join(self.tmp.name, "archive")),
             (analytics, "DB_FILE", os.path.join(self.tmp.name, "analytics.db")),
             (analytics, "SALT_FILE", os.path.join(self.tmp.name, "salt")), (analytics, "_salt", None),
             (dining, "fetch_activity", self.fetch), (dining, "_unproven", []), (reports, "_recent", []), (appattest, "ROOT", self.apple.root)]:
@@ -89,6 +96,24 @@ class DiningTests(unittest.TestCase):
             self.addCleanup(patch.stop)
         self.addCleanup(self._settle)
         self.client = app.app.test_client()
+
+    def _on(self, day):
+        patch = mock.patch.object(app, "_today", lambda: day)
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def _refresh(self, token):
+        with mock.patch.object(dining, "REFRESH_EVERY", -1):
+            self._dining(token, "?refresh=1")
+            self._settle()
+        return self._dining(token).json
+
+    def _archive(self, student="12345", stamp="20261124T120000", **dates):
+        purchases, swipes, balances, pages = activity(student, balance=33.0)
+        os.makedirs(app.ARCHIVE_DIR, exist_ok=True)
+        with open(os.path.join(app.ARCHIVE_DIR, f"{stamp}-{student}.json"), "w", encoding="utf-8") as f:
+            json.dump({"archived_at": stamp, "student_id": student, "balances": balances, "purchases": purchases,
+                       "swipes": swipes, "pages": pages, **dates}, f)
 
     def _settle(self):
         deadline = time.time() + 5
@@ -239,6 +264,56 @@ class DiningTests(unittest.TestCase):
         body = self._dining(token).json
         self.assertEqual((body["status"], body["error"]), ("disconnected", "login_failed"))
         self.assertEqual(body["dining"]["flex"]["balance"], 180.25)
+
+    def test_an_empty_read_never_replaces_a_good_snapshot_of_the_semester(self):
+        self._website_login()
+        token = self._connect().json["token"]
+        self._settle()
+        before = self._dining(token).json
+        self.assertEqual((before["dining"]["semester"], before["dining"]["ended"]), ("Fall 2026", False))
+        self.assertIsNotNone(before["dining"]["flex"]["days_left"])
+        self.assertIsNotNone(before["dining"]["flex"]["week_budget"])
+
+        self._on(date(2027, 1, 5))  # Atrium has dropped the plan's accounts, then every account
+        for gone in ({"return_value": EMPTY}, {"side_effect": NoAccounts("none")}):
+            self.fetch.configure_mock(**gone)
+            after = self._refresh(token)
+            self.assertEqual((after["status"], after["error"], after["updated"]), ("ready", None, before["updated"]))
+            self.assertEqual((after["dining"]["semester"], after["dining"]["ended"]), ("Fall 2026", True))
+            self.assertEqual(after["dining"]["recent"], before["dining"]["recent"])
+            flex = after["dining"]["flex"]
+            self.assertEqual((flex["balance"], flex["started_with"], flex["spent"]), (180.25, 200.0, 9.5))
+            for key in ("week_budget", "week_spent", "pace_per_week", "projected_left", "runs_out", "days_left"):
+                self.assertIsNone(flex[key])
+
+        self._on(date(2027, 1, 12))  # classes begin: an empty new semester does replace the old one
+        self.fetch.configure_mock(side_effect=None, return_value=EMPTY)
+        fresh = self._refresh(token)["dining"]
+        self.assertEqual((fresh["semester"], fresh["ended"], fresh["flex"], fresh["recent"]), ("Spring 2027", False, None, []))
+
+    def test_between_semesters_a_new_phone_gets_the_students_own_archived_run(self):
+        self._website_login()
+        self._archive()
+        self._archive("54321", "20261210T120000")  # newer, but another student's
+        self._on(date(2026, 12, 23))
+        self.fetch.return_value = EMPTY
+        token = self._connect().json["token"]
+        self._settle()
+        got = self._dining(token).json
+        self.assertEqual((got["dining"]["semester"], got["dining"]["ended"]), ("Fall 2026", True))
+        self.assertEqual(got["dining"]["flex"]["balance"], 33.0)
+        self.assertEqual(len(got["dining"]["recent"]), 2)
+        self.assertEqual(got["updated"], datetime(2026, 11, 24, 12).timestamp())  # when it was really read
+
+    def test_nothing_saved_between_semesters_is_an_empty_ended_semester(self):
+        self._website_login()
+        self._on(date(2026, 12, 23))
+        self.fetch.side_effect = NoAccounts("none")
+        token = self._connect().json["token"]
+        self._settle()
+        got = self._dining(token).json
+        self.assertEqual((got["status"], got["error"]), ("ready", None))
+        self.assertEqual(got["dining"], {"semester": "Fall 2026", "ended": True, "flex": None, "meals": [], "recent": []})
 
     def test_an_app_inbox_address_opens_nothing_on_the_website(self):
         made = self._connect()

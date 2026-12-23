@@ -7,6 +7,8 @@ saved Flex guest login here, the phone reads through it. Otherwise it gets a new
 a Flex Bucks guest. A phone holds a random token; only its sha256 is stored.
 
 Reads are light: no AI pass, no archive, no campus stats. Only the latest snapshot is kept.
+After finals Atrium drops the semester's meal plan accounts, so a read that finds less than we
+already have never replaces it: the last semester stays up until the next one starts.
 """
 import base64
 import hashlib
@@ -19,14 +21,14 @@ import threading
 import time
 import traceback
 from contextlib import closing
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 
 import mailbox
 import state
 from insights import flex_paid, parse_when, spot_name
 from mailbox import delete_credentials, load_credentials
 from name_map import expand_name
-from scraper import (LoginFailed, LoginLimited, NoAccounts, fetch_activity, parse_transactions,
+from scraper import (LoginFailed, LoginLimited, NoAccounts, fetch_activity, flex_purchases,
                      statement_student_id, weekly_meal_plans)
 
 CHALLENGE_TTL = 5 * 60
@@ -175,7 +177,8 @@ def week(purchases: list, balance: float, plan: dict | None, today: date) -> dic
     return {"week_budget": round((balance + spent) / weeks, 2), "week_spent": spent}
 
 
-def snapshot(purchases: list, swipes: list, balances: dict, weekly: list, today: date, plan: dict | None) -> dict:
+def snapshot(purchases: list, swipes: list, balances: dict, weekly: list, today: date, plan: dict | None,
+             semester: str) -> dict:
     """What the app shows. `purchases` are Flex purchases only; `plan` is app._flex_plan's pace,
     None between semesters."""
     flex = [amount for name, amount in balances.items() if "flex" in name.lower()]
@@ -193,6 +196,7 @@ def snapshot(purchases: list, swipes: list, balances: dict, weekly: list, today:
                            "amount": amount, "items": items[:8]})
     recent.sort(key=lambda e: e["at"], reverse=True)
     return {
+        "semester": semester,
         "flex": {
             "balance": balance, "started_with": max(balance, round(balance + spent, 2), highest), "spent": spent,
             **{key: (plan or {}).get(key) for key in
@@ -205,13 +209,32 @@ def snapshot(purchases: list, swipes: list, balances: dict, weekly: list, today:
     }
 
 
+def as_of(data: dict, semester: str, ended: bool) -> dict:
+    """A snapshot as it stands now: once its semester is over there is no budget or pace left."""
+    ended = ended or data.get("semester", semester) != semester
+    flex = data["flex"]
+    if ended and flex:
+        flex = {**flex, **dict.fromkeys(("days_left", "per_week", "pace_per_week", "projected_left", "runs_out",
+                                         "week_budget", "week_spent"))}
+    return {**data, "semester": data.get("semester", semester), "ended": ended, "flex": flex}
+
+
+def _worth(data: dict | None, semester: str) -> int:
+    """How much a snapshot has to show for the semester: events, only a plan, or nothing."""
+    if not data or data.get("semester") != semester:
+        return 0
+    return 2 if data["recent"] else 1 if data["flex"] or data["meals"] else 0
+
+
 def _same_login(tag: str, invite: dict) -> bool:
     current = load_credentials(tag)
     return bool(current) and all(current.get(k) == invite.get(k) for k in ("username", "password", "received_at"))
 
 
-def _save(tag: str, invite: dict, data: dict | None, error: str | None, student: str | None = None) -> None:
-    """Keep what a read found, unless the phone left or a new invite arrived meanwhile."""
+def _save(tag: str, invite: dict, data: dict | None, error: str | None, student: str | None = None,
+          updated: float | None = None) -> None:
+    """Keep what a read found, unless the phone left or a new invite arrived meanwhile.
+    `updated` is when the data was read, if that wasn't just now."""
     with _lock:
         if not connected(tag) or not _same_login(tag, invite):
             return
@@ -228,13 +251,13 @@ def _save(tag: str, invite: dict, data: dict | None, error: str | None, student:
                 con.execute("UPDATE dining SET attempted = ?, error = ? WHERE tag = ?", (now, error, tag))
             else:
                 con.execute("UPDATE dining SET attempted = ?, error = NULL, snapshot = ?, updated = ?, student = ? WHERE tag = ?",
-                            (now, json.dumps(data), now, student, tag))
+                            (now, json.dumps(data), updated or now, student, tag))
 
 
-def _read(tag: str, dates, make_plan, slots) -> None:
+def _read(tag: str, dates, make_plan, saved_run, slots) -> None:
     try:
         while (invite := load_credentials(tag)) and connected(tag):
-            _read_once(tag, invite, dates, make_plan, slots)
+            _read_once(tag, invite, dates, make_plan, saved_run, slots)
             with _lock:
                 # A new invite that arrived during the read gets a read of its own.
                 if load_credentials(tag) is None or _same_login(tag, invite):
@@ -245,15 +268,35 @@ def _read(tag: str, dates, make_plan, slots) -> None:
             _running.discard(tag)
 
 
-def _read_once(tag: str, invite: dict, dates, make_plan, slots) -> None:
-    start, end, _ = dates
+def _read_once(tag: str, invite: dict, dates, make_plan, saved_run, slots) -> None:
+    start, end, semester, ended = dates
+
+    def build(swipes, balances, pages, end):
+        purchases = flex_purchases(pages)
+        plan = make_plan(purchases, {"balances": balances, "startdate": start, "enddate": end, "ended": ended}, swipes)
+        return snapshot(purchases, swipes, balances, weekly_meal_plans(pages), date.fromisoformat(end), plan, semester)
+
     try:
-        with slots:
-            _, swipes, balances, pages = fetch_activity(invite["username"], invite["password"], start, end)
-        purchases = [p for page in pages if "flex" in page["account"].lower() for p in parse_transactions(page["html"])]
-        plan = make_plan(purchases, {"balances": balances, "startdate": start, "enddate": end}, swipes)
-        _save(tag, invite, snapshot(purchases, swipes, balances, weekly_meal_plans(pages),
-                                    date.fromisoformat(end), plan), None, statement_student_id(pages))
+        before = _row(tag)
+        try:
+            with slots:
+                _, swipes, balances, pages = fetch_activity(invite["username"], invite["password"], start, end)
+            student = statement_student_id(pages)
+        except NoAccounts:
+            if not ended:
+                raise
+            # Expected between semesters. The ID is the one an earlier statement gave this same login.
+            swipes, balances, pages = [], {}, []
+            student = invite.get("student_id") or before.get("student")
+        data, updated = build(swipes, balances, pages, end), None
+        if _worth(data, semester) < 2 and (run := saved_run(student, start)):
+            data = build(run["swipes"], run["balances"], run["pages"], min(end, run["enddate"]))
+            updated = datetime.strptime(run["archived_at"], "%Y%m%dT%H%M%S").timestamp()
+        if student and before.get("student") == student and before.get("snapshot"):
+            kept, last = _worth(json.loads(before["snapshot"]), semester), _worth(data, semester)
+            if kept > last or (kept == last and updated and before["updated"] > updated):
+                data = None  # what the phone already has is better
+        _save(tag, invite, data, None, student, updated)
     except LoginFailed:
         _save(tag, invite, None, "login_failed")
     except LoginLimited:
@@ -271,7 +314,7 @@ def _row(tag: str) -> dict:
     return dict(row) if row else {}
 
 
-def refresh(tag: str, dates, make_plan, slots) -> None:
+def refresh(tag: str, dates, make_plan, saved_run, slots) -> None:
     """Start reading this inbox's account, unless it is being read or was read moments ago."""
     with _lock:
         # When it's full, the phone asks again in a moment.
@@ -279,7 +322,7 @@ def refresh(tag: str, dates, make_plan, slots) -> None:
                 or time.time() - (_row(tag).get("attempted") or 0) < REFRESH_EVERY):
             return
         _running.add(tag)
-    threading.Thread(target=_read, args=(tag, dates, make_plan, slots), daemon=True).start()
+    threading.Thread(target=_read, args=(tag, dates, make_plan, saved_run, slots), daemon=True).start()
 
 
 def new_login(tag: str) -> None:

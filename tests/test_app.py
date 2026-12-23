@@ -3,6 +3,8 @@ import json
 import os
 import tempfile
 import unittest
+from datetime import date
+from unittest import mock
 
 import analytics
 import app
@@ -262,6 +264,55 @@ class AppTests(unittest.TestCase):
         finally:
             app._wrap = original
         self.assertEqual(jobs.get_job(job_id)["status"], "error")
+
+    def test_the_last_semester_stays_until_the_first_day_of_classes(self):
+        fall, spring = ("2026-07-01", "2026-12-17", "Fall 2026", True), ("2027-01-01", "2027-05-07", "Spring 2027", True)
+        for today, expected in {
+            date(2026, 12, 17): ("2026-07-01", "2026-12-17", "Fall 2026", False),
+            date(2026, 12, 18): fall, date(2027, 1, 1): fall, date(2027, 1, 11): fall,
+            date(2027, 1, 12): ("2027-01-01", "2027-01-12", "Spring 2027", False),
+            date(2027, 5, 8): spring, date(2027, 8, 24): spring,
+            date(2027, 8, 25): ("2027-07-01", "2027-08-25", "Fall 2027", False),
+        }.items():
+            with mock.patch.object(app, "_today", lambda: today):
+                self.assertEqual(app._semester_dates(), expected)
+        self.assertEqual(app._next_semester("Fall 2026"), "Spring 2027 starts on January 12")
+        self.assertEqual(app._next_semester("Spring 2027"), "Fall 2027 starts on August 25")
+
+    def _wrap_on(self, today, fetched):
+        job_id = jobs.job_for("abc123")
+        jobs.claim(job_id)
+        invite = {"username": "u", "password": "p", "name": "Pat Doe"}
+        with (mock.patch.object(app, "_today", lambda: today), mock.patch.object(app.analysis, "enabled", lambda: False),
+              mock.patch.object(app, "fetch_activity", lambda *_args, **_kwargs: fetched)):
+            app._wrap(job_id, "abc123", invite)
+        return jobs.get_job(job_id)
+
+    def test_after_new_year_the_site_shows_the_fall_run_it_saved(self):
+        page = lambda account: {"account": account, "acct": "1", "html":
+                                '<aside aria-label="Customer Information">Account <b>12345</b></aside>'}
+        swipes = [{"date": "Nov 23 08:21AM", "location": "Commons 1"}]  # no year: it has to come from the semester
+        gone = ([], [], {"Ouachita Dollars": 0.0}, [page("Ouachita Dollars")])
+        nothing = self._wrap_on(date(2027, 1, 5), gone)
+        self.assertEqual(nothing["status"], "error")
+        self.assertIn("Fall 2026 is over", nothing["error"])
+        self.assertIn("Spring 2027 starts on January 12", nothing["error"])
+
+        balances = {"Resident Flex": 33.0, "Basic Meals": 4.0}
+        self._wrap_on(date(2026, 11, 24), ([], swipes, balances, [page("Resident Flex"), page("Basic Meals")]))
+        job = self._wrap_on(date(2027, 1, 5), gone)
+        self.assertEqual(job["status"], "done")
+        meta = app._load_result(job["share_id"])["metadata"]
+        self.assertEqual((meta["startdate"], meta["ended"], meta["balances"]), ("2026-07-01", True, balances))
+        ctx = app._wrapped_context(job["share_id"])
+        self.assertEqual((ctx["semester_label"], ctx["swipes"]["count"], ctx["flex"], ctx["last_flex"]),
+                         ("Fall 2026", 1, None, 33.0))
+        self.assertEqual(ctx["swipes"]["latest"]["date"], "November 23, 2026")
+        shown = app.app.test_client().get(f"/wrapped/{job['share_id']}").get_data(as_text=True)
+        self.assertIn("Your last Flex balance", shown)
+        self.assertIn("You had 4 swipes left", shown)
+        # Once spring classes begin, fall's run is no longer an answer.
+        self.assertIn("for Spring 2027", self._wrap_on(date(2027, 1, 12), gone)["error"])
 
     def test_split_last_purchase_and_out_of_flex(self):
         # $20 of Flex: a $15 meal, then a $14.70 meal that Flex only covered $5 of.

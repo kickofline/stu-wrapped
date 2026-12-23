@@ -11,6 +11,7 @@ from collections import defaultdict
 from contextlib import closing
 from datetime import date, datetime, timedelta
 from urllib.parse import urlparse
+from zoneinfo import ZoneInfo
 
 import requests
 from dotenv import load_dotenv
@@ -36,7 +37,7 @@ from mailbox import (APP_TAG_LENGTH, delete_credentials, inbox_address, is_atriu
                      load_credentials, new_tag, parse_invite, save_credentials,
                      tag_from_recipient)
 from name_map import expand_name
-from scraper import (LoginFailed, LoginLimited, NoAccounts, fetch_activity,
+from scraper import (LoginFailed, LoginLimited, NoAccounts, fetch_activity, flex_purchases,
                      student_identity, weekly_meal_plans)
 
 app = Flask(__name__)
@@ -338,20 +339,37 @@ def _flex_campus(students: list) -> int | None:
     return round(sum(judged) / len(judged) * 100)
 
 
-def _semester_dates() -> tuple[str, str, str]:
-    today = date.today()
-    if today.month <= 6:
-        start = date(today.year, 1, 1)
-        label = f"Spring {today.year}"
-    else:
-        start = date(today.year, 7, 1)
-        label = f"Fall {today.year}"
-    return start.isoformat(), today.isoformat(), label
-
-
-# Last day of finals (OBU 2026-27 residential catalog: Fall Dec 14-17, Spring May 3-7).
-# Check the new catalog each year.
+# First day of classes (OBU registrar's calendar: Aug 25, 2026 and Jan 12, 2027) and last day of
+# finals (OBU 2026-27 residential catalog: Fall Dec 14-17, Spring May 3-7). Check both each year.
+SEMESTER_START = {"Fall": (8, 25), "Spring": (1, 12)}
 SEMESTER_END = {"Fall": (12, 17), "Spring": (5, 7)}
+
+
+def _today() -> date:
+    return datetime.now(ZoneInfo("America/Chicago")).date()
+
+
+def _semester_dates() -> tuple[str, str, str, bool]:
+    """(start, end, label, ended) of the semester to show: the latest one whose classes have
+    begun, so the last semester stays up through the break. `end` is today until finals are over,
+    then their last day, so the range never leaves the semester's own year."""
+    today = _today()
+    day = (today.month, today.day)
+    if SEMESTER_START["Spring"] <= day < SEMESTER_START["Fall"]:
+        season, year = "Spring", today.year
+    else:
+        season, year = "Fall", today.year if day >= SEMESTER_START["Fall"] else today.year - 1
+    # Statements start before classes do: some students are back on campus weeks early.
+    start = date(year, 1 if season == "Spring" else 7, 1)
+    last_day = date(year, *SEMESTER_END[season])
+    return start.isoformat(), min(today, last_day).isoformat(), f"{season} {year}", today > last_day
+
+
+def _next_semester(label: str) -> str:
+    season, year = label.split()
+    season, year = ("Spring", int(year) + 1) if season == "Fall" else ("Fall", int(year))
+    first = date(year, *SEMESTER_START[season])
+    return f"{season} {year} starts on {first:%B} {first.day}"
 
 
 def _flex_plan(transactions: list, meta: dict, swipes: list = ()) -> dict | None:
@@ -360,7 +378,7 @@ def _flex_plan(transactions: list, meta: dict, swipes: list = ()) -> dict | None
     lasted and how many Caf swipes they've used since instead. None when the run has no
     Flex balance, the semester is over, or there's no Flex money to talk about."""
     flex = [v for k, v in (meta.get("balances") or {}).items() if "flex" in k.lower()]
-    if not flex:
+    if not flex or meta.get("ended"):
         return None
     balance = round(sum(flex), 2)
     start, today = date.fromisoformat(meta["startdate"]), date.fromisoformat(meta["enddate"])
@@ -405,6 +423,12 @@ def _flex_plan(transactions: list, meta: dict, swipes: list = ()) -> dict | None
             out = today + timedelta(days=int(balance / pace))
             plan["runs_out"] = f"{out:%B} {out.day}"
     return plan
+
+
+def _last_flex(meta: dict) -> float | None:
+    """The last Flex balance of a semester that is over."""
+    flex = [v for k, v in (meta.get("balances") or {}).items() if "flex" in k.lower()]
+    return round(sum(flex), 2) if flex and meta.get("ended") else None
 
 
 def _meal_block(meta: dict) -> dict | None:
@@ -478,7 +502,7 @@ def recover_jobs() -> None:
 
 
 def _wrap(job_id: str, tag: str, invite: dict) -> None:
-    startdate, enddate, label = _semester_dates()
+    startdate, enddate, label, ended = _semester_dates()
     student = _student_id(invite)
 
     def failed(reason: str, message: str) -> None:
@@ -507,18 +531,31 @@ def _wrap(job_id: str, tag: str, invite: dict) -> None:
                                 "Your invite is saved, so wait about 15 minutes and tap Start over.")
         return
     except NoAccounts:
-        failed("no_accounts", "We logged in, but Flex Bucks isn't sharing any accounts with your guest. "
-                              "Check that you're on a meal plan and that, in Grant Guest Access, the guest "
-                              "can view your account activity. Then tap Start over.")
-        return
+        if not ended:
+            failed("no_accounts", "We logged in, but Flex Bucks isn't sharing any accounts with your guest. "
+                                  "Check that you're on a meal plan and that, in Grant Guest Access, the guest "
+                                  "can view your account activity. Then tap Start over.")
+            return
+        # Expected between semesters. The ID is the one an earlier statement gave this same login.
+        transactions, swipes, balances, pages = [], [], {}, []
+        identity = {"student_id": student, "email": invite.get("email")}
     except Exception:
         _log(f"[job {job_id}] scrape failed:\n{traceback.format_exc()}")
         failed("scrape_error", "We couldn't load your Flex Bucks history right now. Try again in a few minutes.")
         return
 
     _log(f"[job {job_id}] fetched {len(transactions)} purchases, {len(swipes)} meal swipes")
-    _archive_run(job_id, tag, student, identity["email"], invite,
-                 transactions, swipes, balances, pages)
+    if pages:
+        _archive_run(job_id, tag, student, identity["email"], invite,
+                     transactions, swipes, balances, pages, startdate, enddate)
+    if not swipes and not flex_purchases(pages) and (saved := _saved_run(student, startdate)):
+        _log(f"[job {job_id}] nothing on the meal plan now, using this student's saved run")
+        transactions, swipes, balances, pages = (saved[key] for key in ("purchases", "swipes", "balances", "pages"))
+        enddate = min(enddate, saved["enddate"])
+    if not transactions and not swipes and ended:
+        failed("no_activity", f"{label} is over, so Flex Bucks has stopped showing its purchases, and we don't "
+                              f"have any saved for you. Come back after {_next_semester(label)}!")
+        return
     if not transactions and not swipes:
         failed("no_activity", f"We didn't find any Flex Bucks purchases or meal swipes for {label}. "
                               "If you're not on a meal plan, there's nothing to wrap yet!")
@@ -527,7 +564,7 @@ def _wrap(job_id: str, tag: str, invite: dict) -> None:
     job = get_job(job_id) or {}
     metadata = {
         "generated_at": datetime.now().isoformat(timespec="seconds"),
-        "startdate": startdate, "enddate": enddate,
+        "startdate": startdate, "enddate": enddate, "ended": ended,
         "name": invite.get("name"),
         "student_id": student,
         "email": identity["email"],
@@ -554,7 +591,8 @@ def _wrap(job_id: str, tag: str, invite: dict) -> None:
     finish(job_id, share_id)
 
 
-def _archive_run(job_id, tag, student_id, email, invite, transactions, swipes, balances, pages) -> None:
+def _archive_run(job_id, tag, student_id, email, invite, transactions, swipes, balances, pages,
+                 startdate, enddate) -> None:
     """Keep everything every scrape returned, forever, for later analytics: the raw
     statement HTML per account plus what we parsed from it. One file per run, never
     rewritten, so re-runs and re-parses can be compared over time. No passwords."""
@@ -562,11 +600,37 @@ def _archive_run(job_id, tag, student_id, email, invite, transactions, swipes, b
     stamp = datetime.now().strftime("%Y%m%dT%H%M%S")
     with open(os.path.join(ARCHIVE_DIR, f"{stamp}-{job_id}.json"), "w", encoding="utf-8") as f:
         json.dump({
-            "run_id": job_id, "archived_at": stamp, "inbox": tag,
+            "run_id": job_id, "archived_at": stamp, "inbox": tag, "startdate": startdate, "enddate": enddate,
             "student_id": student_id, "email": email,
             "name": invite.get("name"), "guest_login": invite.get("username"),
             "balances": balances, "purchases": transactions, "swipes": swipes, "pages": pages,
         }, f)
+
+
+def _saved_run(student_id: str | None, startdate: str) -> dict | None:
+    """This student's newest archived run of the semester that has any meal plan activity. Atrium
+    drops the semester's meal plan accounts soon after finals, so this is all that is left of it."""
+    if not student_id or not os.path.isdir(ARCHIVE_DIR):
+        return None
+    for name in sorted(os.listdir(ARCHIVE_DIR), reverse=True):
+        if name[:8] < startdate.replace("-", ""):
+            break
+        try:
+            with open(os.path.join(ARCHIVE_DIR, name), encoding="utf-8") as f:
+                text = f.read()
+            if f'"student_id": "{student_id}"' not in text:
+                continue  # someone else's, so don't even parse it
+            run = json.loads(text)
+        except (OSError, ValueError):
+            continue
+        if "startdate" not in run:  # archived before runs kept their dates; semesters then began Jan 1 and Jul 1
+            day = datetime.strptime(run["archived_at"], "%Y%m%dT%H%M%S").date()
+            run["startdate"] = date(day.year, 1 if day.month <= 6 else 7, 1).isoformat()
+            run["enddate"] = day.isoformat()
+        if (run["student_id"] == student_id and run["startdate"] == startdate
+                and (run["swipes"] or flex_purchases(run["pages"]))):
+            return run
+    return None
 
 
 def _summary(transactions: list, swipes: list, metadata: dict, label: str) -> dict:
@@ -849,7 +913,7 @@ def api_inbound():
 # ── Better INFO for iPhone (dining.py) ───────────────────────────────────────
 
 def _refresh_dining(tag: str) -> None:
-    dining.refresh(tag, _semester_dates(), _flex_plan, _SCRAPE_SLOTS)
+    dining.refresh(tag, _semester_dates(), _flex_plan, _saved_run, _SCRAPE_SLOTS)
 
 
 def _app_phone() -> dict:
@@ -933,6 +997,9 @@ def api_app_dining():
     report = dining.status(phone)
     if report is None:
         abort(401)
+    if report["dining"]:
+        _, _, label, ended = _semester_dates()
+        report["dining"] = dining.as_of(report["dining"], label, ended)
     return jsonify({**report, "guest_email": inbox_address(tag) if phone["owns_login"] else None})
 
 
@@ -1014,6 +1081,8 @@ def _wrapped_context(share_id: str) -> dict:
         "swipe_top_meal": max(swipes["meal_totals"], key=lambda m: m["count"])["meal"] if swipes else None,
         "tiger": tiger_express(result.get("swipes", []), meta),
         "flex": _flex_plan(transactions, meta, result.get("swipes", [])),
+        "last_flex": _last_flex(meta),
+        "ended": bool(meta.get("ended")),
         "flex_campus": _flex_campus(students),
         "nuggets": nuggets if (nuggets := nuggets_eaten(transactions)) >= NUGGET_SLIDE_MINIMUM else None,
         "meal_block": _meal_block(meta),
