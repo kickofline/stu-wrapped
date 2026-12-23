@@ -8,7 +8,9 @@ timeout = 120
 
 
 def post_worker_init(worker):
-    """Restart Wrapped runs the previous process left unfinished (deploy or crash)."""
+    """Restart Wrapped runs the previous process left unfinished (deploy or crash), and start
+    the nightly reads."""
     import app
 
     app.recover_jobs()
+    app.start_nightly()

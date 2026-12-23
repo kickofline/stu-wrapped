@@ -20,6 +20,7 @@ import app
 import appattest
 import dining
 import mailbox
+import nightly
 import reports
 import state
 from scraper import LoginFailed, NoAccounts
@@ -88,6 +89,7 @@ class DiningTests(unittest.TestCase):
             (mailbox, "CREDENTIALS_DIR", os.path.join(self.tmp.name, "credentials")),
             (state, "DB_FILE", os.path.join(self.tmp.name, "state.db")),
             (app, "ARCHIVE_DIR", os.path.join(self.tmp.name, "archive")),
+            (nightly, "LATEST_DIR", os.path.join(self.tmp.name, "latest")), (nightly, "fetch_activity", self.fetch),
             (analytics, "DB_FILE", os.path.join(self.tmp.name, "analytics.db")),
             (analytics, "SALT_FILE", os.path.join(self.tmp.name, "salt")), (analytics, "_salt", None),
             (dining, "fetch_activity", self.fetch), (dining, "_unproven", []), (reports, "_recent", []), (appattest, "ROOT", self.apple.root)]:
@@ -304,6 +306,67 @@ class DiningTests(unittest.TestCase):
         self.assertEqual(got["dining"]["flex"]["balance"], 33.0)
         self.assertEqual(len(got["dining"]["recent"]), 2)
         self.assertEqual(got["updated"], datetime(2026, 11, 24, 12).timestamp())  # when it was really read
+
+    def _step(self, *when):
+        """One look by the nightly reader at this campus time."""
+        now = datetime(*when, tzinfo=nightly.ZoneInfo("America/Chicago"))
+        self._on(now.date())
+        with mock.patch.object(nightly, "_now", lambda: now):
+            return nightly.step(app._semester_dates, app._keep_latest, threading.BoundedSemaphore(1))
+
+    def test_nightly_reads_everyone_once_spread_over_the_night(self):
+        for n in range(4):
+            self._website_login(f"abc12{n}", f"1234{n}")
+        self._website_login("old123", "12340", received="2026-09-01T00:00:00")  # a student's older login
+        self.assertEqual(self._step(2026, 10, 5, 21, 59), nightly.NAP)
+        self.fetch.assert_not_called()
+        self.assertEqual(self._step(2026, 10, 5, 22), 2 * 3600)  # 4 left, 8 hours
+        self.assertEqual(self._step(2026, 10, 6, 0), 2 * 3600)
+        self.assertEqual(self._step(2026, 10, 6, 2), 2 * 3600)
+        self.assertEqual(self._step(2026, 10, 6, 4), 2 * 3600)
+        self.assertEqual(self._step(2026, 10, 6, 5), nightly.NAP)
+        self.assertEqual(self.fetch.call_count, 4)
+        self._step(2026, 10, 6, 22)  # the next night starts over
+        self.assertEqual(self.fetch.call_count, 5)
+
+    def test_a_phone_shows_the_last_nightly_read_after_the_plan_is_gone(self):
+        self._website_login()
+        self._archive()
+        self._step(2026, 12, 17, 23)
+        self._step(2026, 12, 18, 23)  # still there a night later: fine
+        self.fetch.return_value = EMPTY
+        self._step(2026, 12, 19, 23)
+        calls = self.fetch.call_count
+        self._step(2027, 1, 2, 23)  # long over, so Atrium is left alone
+        self.assertEqual(self.fetch.call_count, calls)
+        token = self._connect().json["token"]
+        self._settle()
+        got = self._dining(token).json["dining"]
+        self.assertEqual((got["semester"], got["flex"]["balance"], len(got["recent"])), ("Fall 2026", 180.25, 2))
+
+    def test_nightly_misses_keep_the_login_and_go_weekly(self):
+        self._website_login()
+        self.fetch.side_effect = LoginFailed("maintenance")
+        for day in range(5, 12):
+            self._step(2026, 10, day, 23)
+        self.assertEqual(self.fetch.call_count, 3)
+        self.assertIsNotNone(mailbox.load_credentials("abc123"))
+        self._step(2026, 10, 14, 23)
+        self.assertEqual(self.fetch.call_count, 4)
+        self._website_login(received="2026-10-15T00:00:00")  # a new invite is tried right away
+        self._step(2026, 10, 15, 23)
+        self.assertEqual(self.fetch.call_count, 5)
+
+    def test_disconnecting_an_app_login_drops_its_kept_statement(self):
+        made = self._connect()
+        self._invite(made.json["guest_email"])
+        self._settle()
+        self._dining(made.json["token"], "?refresh=1")
+        self._settle()
+        self._step(2026, 10, 5, 23)
+        self.assertEqual(len(os.listdir(nightly.LATEST_DIR)), 1)
+        self.client.delete("/api/app/devices", headers={"Authorization": f"Bearer {made.json['token']}"})
+        self.assertEqual(os.listdir(nightly.LATEST_DIR), [])
 
     def test_nothing_saved_between_semesters_is_an_empty_ended_semester(self):
         self._website_login()

@@ -50,6 +50,12 @@ CREATE TABLE IF NOT EXISTS dining (
     attempted REAL NOT NULL,
     error TEXT
 );
+CREATE TABLE IF NOT EXISTS nightly (  -- the last nightly read of each saved login (nightly.py)
+    tag TEXT PRIMARY KEY,
+    night TEXT NOT NULL,           -- the evening it began, ISO date
+    received_at TEXT NOT NULL,     -- which invite was read
+    misses INTEGER NOT NULL        -- nights in a row with nothing to keep
+);
 CREATE TABLE IF NOT EXISTS app_reports (  -- INFO pages the iPhone app couldn't read (reports.py)
     page TEXT NOT NULL,
     problem TEXT NOT NULL,

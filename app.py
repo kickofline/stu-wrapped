@@ -24,6 +24,7 @@ import analysis
 import analytics
 import appattest
 import dining
+import nightly
 import og_image
 import reports
 import state
@@ -607,13 +608,44 @@ def _archive_run(job_id, tag, student_id, email, invite, transactions, swipes, b
         }, f)
 
 
-def _saved_run(student_id: str | None, startdate: str) -> dict | None:
-    """This student's newest archived run of the semester that has any meal plan activity. Atrium
-    drops the semester's meal plan accounts soon after finals, so this is all that is left of it."""
-    if not student_id or not os.path.isdir(ARCHIVE_DIR):
+def _keep_latest(student_id, transactions, swipes, balances, pages, startdate, enddate) -> bool:
+    """Replace the student's kept statement (nightly.py) with this one. False when there was no
+    meal plan activity. A shorter one never replaces a longer one: Atrium takes accounts away."""
+    events = len(swipes) + len(flex_purchases(pages))
+    kept = _latest_run(student_id, startdate)
+    if not events or (kept and events < len(kept["swipes"]) + len(flex_purchases(kept["pages"]))):
+        return bool(events)
+    os.makedirs(nightly.LATEST_DIR, exist_ok=True)
+    path = nightly.path(student_id, startdate)
+    with open(path + ".tmp", "w", encoding="utf-8") as f:
+        json.dump({"archived_at": datetime.now().strftime("%Y%m%dT%H%M%S"), "startdate": startdate,
+                   "enddate": enddate, "student_id": student_id, "balances": balances,
+                   "purchases": transactions, "swipes": swipes, "pages": pages}, f)
+    os.replace(path + ".tmp", path)
+    return True
+
+
+def _latest_run(student_id: str, startdate: str) -> dict | None:
+    try:
+        with open(nightly.path(student_id, startdate), encoding="utf-8") as f:
+            return json.load(f)
+    except (OSError, ValueError):
         return None
-    for name in sorted(os.listdir(ARCHIVE_DIR), reverse=True):
-        if name[:8] < startdate.replace("-", ""):
+
+
+def start_nightly() -> None:
+    threading.Thread(target=nightly.run, args=(_semester_dates, _keep_latest, _SCRAPE_SLOTS), daemon=True).start()
+
+
+def _saved_run(student_id: str | None, startdate: str) -> dict | None:
+    """This student's newest saved statement of the semester that has any meal plan activity: the
+    nightly one or an archived run. Atrium drops the semester's meal plan accounts soon after finals,
+    so this is all that is left of it."""
+    if not student_id:
+        return None
+    latest = _latest_run(student_id, startdate)
+    for name in sorted(os.listdir(ARCHIVE_DIR), reverse=True) if os.path.isdir(ARCHIVE_DIR) else []:
+        if name[:8] < startdate.replace("-", "") or (latest and name[:15] <= latest["archived_at"]):
             break
         try:
             with open(os.path.join(ARCHIVE_DIR, name), encoding="utf-8") as f:
@@ -630,7 +662,7 @@ def _saved_run(student_id: str | None, startdate: str) -> dict | None:
         if (run["student_id"] == student_id and run["startdate"] == startdate
                 and (run["swipes"] or flex_purchases(run["pages"]))):
             return run
-    return None
+    return latest
 
 
 def _summary(transactions: list, swipes: list, metadata: dict, label: str) -> dict:

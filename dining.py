@@ -24,6 +24,7 @@ from contextlib import closing
 from datetime import date, datetime, timedelta
 
 import mailbox
+import nightly
 import state
 from insights import flex_paid, parse_when, spot_name
 from mailbox import delete_credentials, load_credentials
@@ -160,6 +161,8 @@ def disconnect(phone: dict) -> None:
             con.execute("DELETE FROM dining WHERE tag = ?", (phone["tag"],))
         if len(phone["tag"]) == mailbox.APP_TAG_LENGTH:
             delete_credentials(phone["tag"])
+            if phone["student"]:
+                nightly.forget(phone["student"])
 
 
 # ── Reading the account ──────────────────────────────────────────────────────
