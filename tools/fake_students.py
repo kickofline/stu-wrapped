@@ -231,7 +231,9 @@ def remove() -> None:
                 os.remove(path)
     with app._stats_lock:
         stats = app._read_stats()
-        stats["students"] = {k: v for k, v in stats["students"].items() if not k.startswith("test-")}
+        for group in (stats["students"], *stats.get("past", {}).values()):
+            for key in [k for k in group if k.startswith("test-")]:
+                del group[key]
         app._save_stats(stats)
     if os.path.exists(MANIFEST):
         os.remove(MANIFEST)

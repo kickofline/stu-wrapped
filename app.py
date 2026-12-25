@@ -29,7 +29,7 @@ import og_image
 import reports
 import state
 from insights import NOT_SPOTS, flex_paid, parse_when, spot_name, time_insights
-from social import (campus_activity, campus_medals, campus_percentiles, campus_wrapped, dining_badges,
+from social import (CAMPUS_MINIMUM, campus_activity, campus_medals, campus_percentiles, campus_wrapped, counted, dining_badges,
                     dining_streaks, friend_match, nuggets_eaten, roast_facts, signature_order,
                     summary_highlights, tiger_express, treat_counts)
 from jobs import (claim, claim_waiting, cleanup_old_jobs, fail, finish, get_job,
@@ -163,9 +163,9 @@ def _aggregate_items(transactions: list) -> list[dict]:
 
 
 def _read_stats() -> dict:
-    """Campus-wide comparison stats: ``{"students": {student_id: latest run summary}}``.
-    Keyed by the raw five-digit Atrium ID, so re-running replaces that student's
-    numbers instead of counting them again."""
+    """Campus-wide comparison stats: ``{"students": {student_id: latest run summary}, "past":
+    {semester: {student_id: that semester's last summary}}}``. Keyed by the raw five-digit Atrium
+    ID, so re-running replaces that student's numbers instead of counting them again."""
     try:
         with open(STATS_FILE, encoding="utf-8") as f:
             stats = json.load(f)
@@ -188,6 +188,26 @@ def _load_stats() -> dict:
     if _stats_cache["mtime"] != mtime:
         _stats_cache.update(mtime=mtime, stats=_read_stats())
     return _stats_cache["stats"]
+
+
+def _summary_semester(summary: dict) -> str | None:
+    """The start date of the semester a stored summary is about. Summaries saved before they kept it
+    go by when they were saved, since a run always covers the semester shown that day; one without
+    a usable time belongs to no semester."""
+    if summary.get("semester"):
+        return summary["semester"]
+    try:
+        saved = datetime.fromisoformat(summary["updated"])  # the server's own clock, often UTC
+    except (KeyError, TypeError, ValueError):
+        return None
+    return _semester_dates(saved.astimezone(CAMPUS_TIME).date())[0]
+
+
+def _semester_students(semester: str) -> dict:
+    """{student_id: summary} of everyone who wrapped the semester that starts on this date."""
+    stats = _load_stats()
+    latest = {key: s for key, s in stats["students"].items() if _summary_semester(s) == semester}
+    return {**stats.get("past", {}).get(semester, {}), **latest}
 
 
 def _save_stats(stats: dict) -> None:
@@ -318,15 +338,21 @@ def _flex_short(transactions: list, meta: dict, swipes: list) -> bool | None:
 
 
 def _record_run(transactions: list, swipes: list, student_id: str, metadata: dict) -> None:
-    """Store this student's latest run in the campus-wide comparison stats."""
+    """Store this student's latest run in the campus-wide comparison stats. Their last run of an
+    earlier semester moves to "past", so that semester's rankings don't lose them."""
     summary = _student_summary(transactions, swipes)
     summary.update(campus_activity(_leaderboard_purchases(transactions), swipes,
                                    date.fromisoformat(metadata["startdate"]).year))
     summary["flex_short"] = _flex_short(transactions, metadata, swipes)
+    summary["semester"] = metadata["startdate"]
     summary["updated"] = datetime.now().isoformat(timespec="seconds")
     with _stats_lock:
         _record_raw_items(transactions)
         stats = _read_stats()
+        previous = stats["students"].get(student_id)
+        semester = _summary_semester(previous) if previous else None
+        if semester and semester != summary["semester"]:
+            stats.setdefault("past", {}).setdefault(semester, {})[student_id] = previous
         stats["students"][student_id] = summary
         _save_stats(stats)
 
@@ -346,15 +372,23 @@ SEMESTER_START = {"Fall": (8, 25), "Spring": (1, 12)}
 SEMESTER_END = {"Fall": (12, 17), "Spring": (5, 7)}
 
 
+CAMPUS_TIME = ZoneInfo("America/Chicago")
+
+
 def _today() -> date:
-    return datetime.now(ZoneInfo("America/Chicago")).date()
+    return datetime.now(CAMPUS_TIME).date()
 
 
-def _semester_dates() -> tuple[str, str, str, bool]:
-    """(start, end, label, ended) of the semester to show: the latest one whose classes have
+def _semester_label(startdate: str) -> str:
+    start = date.fromisoformat(startdate)
+    return f"{'Spring' if start.month <= 6 else 'Fall'} {start.year}"
+
+
+def _semester_dates(today: date | None = None) -> tuple[str, str, str, bool]:
+    """(start, end, label, ended) of the semester to show today: the latest one whose classes have
     begun, so the last semester stays up through the break. `end` is today until finals are over,
     then their last day, so the range never leaves the semester's own year."""
-    today = _today()
+    today = today or _today()
     day = (today.month, today.day)
     if SEMESTER_START["Spring"] <= day < SEMESTER_START["Fall"]:
         season, year = "Spring", today.year
@@ -371,6 +405,10 @@ def _next_semester(label: str) -> str:
     season, year = ("Spring", int(year) + 1) if season == "Fall" else ("Fall", int(year))
     first = date(year, *SEMESTER_START[season])
     return f"{season} {year} starts on {first:%B} {first.day}"
+
+
+# Days of buying before a pace means anything: one lunch on day one isn't $60 a week.
+PACE_MINIMUM_DAYS = 7
 
 
 def _flex_plan(transactions: list, meta: dict, swipes: list = ()) -> dict | None:
@@ -833,7 +871,16 @@ def switch_account():
 
 @app.get("/campus")
 def campus_page():
-    students = list(_load_stats()["students"].values())
+    start, _, label, ended = _semester_dates()
+    students = list(_semester_students(start).values())
+    campus = campus_wrapped(students)
+    # Until enough students have wrapped the new semester, the last one stays up under its own name.
+    waiting = None
+    if campus is None:
+        waiting = {"semester": label, "students": CAMPUS_MINIMUM - len(students)}
+        last_start, _, last_label, _ = _semester_dates(date.fromisoformat(start) - timedelta(days=1))
+        campus = campus_wrapped(list(_semester_students(last_start).values()))
+        label = last_label if campus else label
     if not analytics.is_bot(request.user_agent.string):
         analytics.record("campus_view", visitor=analytics.visitor_id(request.cookies.get(INBOX_COOKIE)))
     # Opened from a Wrapped (?from=<share_id>&at=<slide>): Back returns to that slide.
@@ -841,8 +888,8 @@ def campus_page():
     back_url = (url_for("wrapped", share_id=from_id, at=at if at in RETURN_SLIDES else None)
                 if _result_meta(from_id) else None)
     return render_template(
-        "campus.html", campus=campus_wrapped(students), flex_campus=_flex_campus(students),
-        semester_label=_semester_dates()[2],
+        "campus.html", campus=campus, waiting=waiting, semester_label=label,
+        flex_campus=None if ended or waiting else _flex_campus(students),
         canonical=url_for("campus_page", _external=True, _scheme="https"),
         back_url=back_url,
     )
@@ -1048,7 +1095,7 @@ def results(share_id):
         "dashboard.html",
         items=items,
         first_name=_first_name(meta) if meta.get("name") else "",
-        period=f"{'Spring' if start.month <= 6 else 'Fall'} {start.year} · "
+        period=f"{_semester_label(meta['startdate'])} · "
                f"{start:%b} {start.day} – {end:%b} {end.day}",
         total_qty=sum(i["qty"] for i in items),
         total_spend=round(sum(i["total_spend"] for i in items), 2),
@@ -1067,7 +1114,7 @@ def _wrapped_context(share_id: str) -> dict:
     total_spend = round(sum(i["total_spend"] for i in items), 2)
 
     start = date.fromisoformat(meta["startdate"])
-    semester_label = f"{'Spring' if start.month <= 6 else 'Fall'} {start.year}"
+    semester_label = _semester_label(meta["startdate"])
     times = time_insights(transactions, meta["startdate"], meta["enddate"])
     swipes = time_insights(result.get("swipes", []), meta["startdate"], meta["enddate"])
 
@@ -1075,7 +1122,7 @@ def _wrapped_context(share_id: str) -> dict:
     current["flex_short"] = _flex_short(transactions, meta, result.get("swipes", []))
     current["caf_streak"] = campus_activity(_leaderboard_purchases(transactions), result.get("swipes", []),
                                             start.year)["caf_streak"]
-    stored = _load_stats()["students"]
+    stored = _semester_students(meta["startdate"])
     student_id = meta.get("student_id")
     students = []
     replaced = False

@@ -7,6 +7,11 @@ from insights import WEEKDAYS, flex_paid, parse_when, spot_name
 from name_map import expand_name
 
 
+def counted(value: float, noun: str) -> str:
+    """"1 visit", "2 visits"."""
+    return f"{value:g} {noun}{'' if value == 1 else 's'}"
+
+
 def _transaction_items(transaction: dict) -> list[dict]:
     """Return one receipt's real items in display order, with duplicate lines combined."""
     source = transaction.get("clean_items")
@@ -385,6 +390,10 @@ def tiger_express(swipes: list, metadata: dict) -> dict | None:
     }
 
 
+# Students of one semester it takes before any campus number shows.
+CAMPUS_MINIMUM = 3
+
+
 def _percentile(values: list[float], value: float) -> dict:
     return {
         "top": max(1, round(sum(other >= value for other in values) / len(values) * 100)),
@@ -425,7 +434,7 @@ def campus_medals(current: dict, students: list[dict], minimum: int = 5) -> list
     return sorted(medals, key=lambda m: m["place"])
 
 
-def campus_percentiles(current: dict, students: list[dict], minimum: int = 3) -> list[dict]:
+def campus_percentiles(current: dict, students: list[dict], minimum: int = CAMPUS_MINIMUM) -> list[dict]:
     """Strong campus ranks, shown only once at least three students qualify."""
     if len(students) < minimum:
         return []
@@ -578,7 +587,7 @@ def _hour_label(hour: int) -> str:
     return f"{hour % 12 or 12} {'AM' if hour < 12 else 'PM'}"
 
 
-def campus_wrapped(students: list[dict], minimum: int = 3) -> dict | None:
+def campus_wrapped(students: list[dict], minimum: int = CAMPUS_MINIMUM) -> dict | None:
     """Campus-wide totals from each student's latest run. None until `minimum` students
     have wrapped; an item, spot or busiest-time stat only shows once `minimum` students
     contribute to it, so no single student's habits can be read off the page."""

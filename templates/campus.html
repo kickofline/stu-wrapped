@@ -3,7 +3,7 @@
 {% block robots %}index, follow, max-image-preview:large{% endblock %}
 
 {% block meta %}
-{% set desc = "What OBU ate this semester, from everyone's Stu Wrapped: top orders, busiest spots and the Caf's busiest time." %}
+{% set desc = "What OBU ate in " ~ semester_label ~ ", from everyone's Stu Wrapped: top orders, busiest spots and the Caf's busiest time." %}
 {% set og_image = url_for('og_site', _external=True, _scheme='https') %}
 <meta name="theme-color" content="#6c2bd9">
 <meta name="description" content="{{ desc }}">
@@ -33,7 +33,7 @@
     <p class="eyebrow">{{ semester_label }}</p>
     <h1 class="display">CAMPUS<br>LEADERBOARD</h1>
     {% if campus %}
-    <p class="compare-lead">What OBU ate this semester, from everyone's Stu Wrapped.</p>
+    <p class="compare-lead">{% if waiting %}{{ waiting.semester }} takes over once {{ waiting.students }} more student{{ 's' if waiting.students != 1 }} wrap{{ 's' if waiting.students == 1 }} it.{% else %}What OBU ate this semester, from everyone's Stu Wrapped.{% endif %}</p>
 
     {% macro stat(label, value, note) %}<div class="card"><p class="card-label">{{ label }}</p><strong style="--chars: {{ value | length }}">{{ value }}</strong><p>{{ note }}</p></div>{% endmacro %}
     <div class="campus-stats">
@@ -77,7 +77,7 @@
     </section>
     {% endif %}
     {% else %}
-    <p class="compare-lead">The Campus Leaderboard unlocks once enough students have wrapped their semester. Get yours to help fill it in.</p>
+    <p class="compare-lead">Unlocks once {{ waiting.students }} more student{{ 's' if waiting.students != 1 }} wrap{{ 's' if waiting.students == 1 }} {{ waiting.semester }}.</p>
     {% endif %}
 
     <div class="compare-actions"><a class="btn-primary" href="{{ url_for('index') }}">Get your own Wrapped →</a></div>

@@ -68,7 +68,8 @@ def forget(student: str, apply: bool = False) -> dict[str, int]:
 
     with app._stats_lock:
         stats = app._read_stats()
-        counts["campus stats"] = int(stats["students"].pop(student, None) is not None)
+        counts["campus stats"] = sum(group.pop(student, None) is not None
+                                     for group in (stats["students"], *stats.get("past", {}).values()))
         if apply and counts["campus stats"]:
             app._save_stats(stats)
 

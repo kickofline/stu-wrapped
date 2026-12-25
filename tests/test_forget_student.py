@@ -31,7 +31,7 @@ class ForgetStudentTests(unittest.TestCase):
         patch = mock.patch.object(analytics, "_salt", None)
         patch.start()
         self.addCleanup(patch.stop)
-        self._write("stats.json", {"students": {MINE: {}, THEIRS: {}}})
+        self._write("stats.json", {"students": {MINE: {}, THEIRS: {}}, "past": {"2026-07-01": {MINE: {}, THEIRS: {}}}})
         for student, tag, share in ((MINE, "mine01", "A" * 12), (THEIRS, "their1", "B" * 12)):
             self._write(f"credentials/{tag}.json", {"username": "u", "password": "p", "student_id": student})
             self._write(f"archive/run-{student}.json", {"inbox": tag, "student_id": student})
@@ -80,6 +80,7 @@ class ForgetStudentTests(unittest.TestCase):
         # The shared inbox's unlabelled visit can't be told apart, so it stays.
         self.assertEqual(rows, {"jobs": 1, "devices": 1, "dining": 1, "nightly": 1, "events": 3, "students": 1})
         self.assertEqual(list(app._read_stats()["students"]), [THEIRS])
+        self.assertEqual(app._read_stats()["past"], {"2026-07-01": {THEIRS: {}}})
         self.assertEqual(set(forget(MINE).values()), {0})
 
 
