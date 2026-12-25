@@ -826,6 +826,7 @@ def index():
     vs = _result_meta(vs_id)
     invite = load_credentials(tag)
     returning = None
+    semester_start, _, semester_label, _ = _semester_dates()
     if invite:
         mine_id = request.cookies.get(MINE_COOKIE)
         student_id = _student_id(invite)
@@ -845,8 +846,10 @@ def index():
                          src=src, inapp=inapp, safari_view_guess=guessed_app)
     open_browser = (_open_browser(tag, inapp, user_agent) if inapp else
                     _open_browser(tag, guessed_app, user_agent, guessed=True) if guessed_app else None)
+    if vs and vs["startdate"] != semester_start:
+        vs = None  # a friend's old semester: a new Wrapped can't be compared with it
     resp = Response(render_template(
-        "index.html", inbox_address=inbox_address(tag), semester_label=_semester_dates()[2],
+        "index.html", inbox_address=inbox_address(tag), semester_label=semester_label,
         vs_name=_first_name(vs) if vs else None, returning=returning,
         open_browser=open_browser,
     ))
@@ -1188,13 +1191,14 @@ def _viewer(share_id: str) -> dict:
     if owner:
         vs_id = request.cookies.get(VS_COOKIE)
         vs = _result_meta(vs_id)
-        if vs is None or _same_student(vs, meta):
+        if vs is None or _same_student(vs, meta) or vs["startdate"] != meta["startdate"]:
             return {"owner": True}
         return {"owner": True, "versus_name": _first_name(vs),
                 "versus_url": url_for("compare_results", left_id=share_id, right_id=vs_id)}
-    if mine is not None and mine_id != share_id:
+    if mine is not None and mine_id != share_id and mine["startdate"] == meta["startdate"]:
         return {"owner": False, "versus_url": url_for("compare_results", left_id=mine_id, right_id=share_id)}
-    return {"owner": False, "get_own_url": url_for("index", vs=share_id)}
+    return {"owner": False, "get_own_url": url_for("index", vs=share_id),
+            "comparable": meta.get("startdate") == _semester_dates()[0]}
 
 
 # The nugget-count slide shows from this many nuggets (about four 12-counts).
@@ -1314,6 +1318,7 @@ def _comparison_profile(share_id: str) -> dict:
     return {
         "share_id": share_id,
         "name": name,
+        "semester": _semester_label(metadata["startdate"]),
         "first_name": name.split()[0] if name else "Student",
         "total_spend": round(sum(item["total_spend"] for item in items), 2),
         "visits": len(transactions),
@@ -1360,6 +1365,10 @@ def compare_results(left_id, right_id):
     right = _comparison_profile(right_id)
     if _same_student(_result_meta(left_id), _result_meta(right_id)):
         flash("Those links belong to the same student. Ask a friend for theirs!", "error")
+        return redirect(url_for("compare_start", share_id=left_id))
+    if left["semester"] != right["semester"]:
+        flash(f"{left['first_name']}'s is {left['semester']} and {right['first_name']}'s is {right['semester']}. "
+              "Pick two from the same semester.", "error")
         return redirect(url_for("compare_start", share_id=left_id))
     match = friend_match(left, right)
     if not analytics.is_bot(request.user_agent.string):

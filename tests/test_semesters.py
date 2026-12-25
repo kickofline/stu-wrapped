@@ -115,6 +115,24 @@ class SemesterTests(unittest.TestCase):
         self.assertIn('<p class="eyebrow">Spring 2027</p>', page)
         self.assertNotIn("takes over", page)
 
+    def test_friends_are_only_compared_within_a_semester(self):
+        fall = self._run("10001", FALL, [buy("Oct 1, 2026")], [], "Jordan Ellis")
+        mine = self._run("20001", SPRING, [buy("Jan 12, 2027")], [], "Lily Chen")
+        friend = self._run("20002", SPRING, [buy("Jan 12, 2027")], [], "Tessa Ruiz")
+        page = self._page(f"/compare/{mine}/{fall}")
+        self.assertIn("Lily's is Spring 2027 and Jordan's is Fall 2026.", page)
+        self.assertIn("menu match", self._page(f"/compare/{mine}/{friend}"))
+        # Neither side's Wrapped offers the comparison, and an old one doesn't promise it.
+        self.assertNotIn("/compare/", self._page(f"/wrapped/{fall}", mine=mine))
+        self.assertNotIn("compare with Jordan", self._page(f"/wrapped/{fall}"))
+        self.assertIn("compare with Tessa", self._page(f"/wrapped/{friend}", mine=fall))
+        self.assertIn(f"/compare/{mine}/{friend}", self._page(f"/wrapped/{friend}", mine=mine))
+        self.assertNotIn("Jordan shared theirs", self._page(f"/?vs={fall}"))
+        self.assertIn("Tessa shared theirs", self._page(f"/?vs={friend}"))
+        with mock.patch.object(app, "_is_owner", lambda meta: True):
+            self.assertNotIn("See you vs", self._page(f"/wrapped/{mine}", vs=fall))
+            self.assertIn("See you vs Tessa", self._page(f"/wrapped/{mine}", vs=friend))
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -435,7 +435,7 @@
         {% else %}
         {% set them = first_name or "them" %}
         <h2 class="display ac" style="--fs: 110">Your<br>turn.</h2>
-        <p class="lead">{% if viewer.versus_url %}See how your semester stacks up against {{ them }}.{% else %}Get your own Wrapped, then see how you compare with {{ them }}.{% endif %}</p>
+        <p class="lead">{% if viewer.versus_url %}See how your semester stacks up against {{ them }}.{% else %}Get your own Wrapped{% if viewer.comparable %}, then see how you compare with {{ them }}{% endif %}.{% endif %}</p>
         <div class="outro-actions">
           <a class="btn-primary cta-big" href="{{ viewer.versus_url or viewer.get_own_url }}">{% if viewer.versus_url %}See you vs {{ them }} →{% else %}Get my own →{% endif %}</a>
           <a class="btn-secondary" href="{{ url_for('campus_page', **{'from': share_id, 'at': 'outro'}) }}">Campus Leaderboard</a>
