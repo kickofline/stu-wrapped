@@ -342,7 +342,7 @@ def dining_badges(transactions: list, swipes: list, metadata: dict) -> list[dict
             f"You tried {len(quantities)} different items.")
 
     if not candidates:
-        add(1, "first", "1", "First Course", f"{len(transactions)} campus food visits logged.")
+        add(1, "first", "1", "First Course", f"{counted(len(transactions) + len(swipes), 'campus food visit')} logged.")
 
     chosen = sorted(candidates, key=lambda badge: (-badge["score"], badge["key"]))[:3]
     return [{k: badge[k] for k in ("mark", "title", "description")} for badge in chosen]
@@ -403,15 +403,15 @@ def _percentile(values: list[float], value: float) -> dict:
 
 # Categories a student can medal in: (stats field, label, how to show their number).
 MEDAL_CATEGORIES = (
-    ("caf_swipes", "Caf swipes", lambda v: f"{v:g} meal swipes"),
-    ("caf_streak", "Caf streak", lambda v: f"{v:g} days in a row"),
-    ("visits", "Food runs", lambda v: f"{v:g} Flex visits"),
+    ("caf_swipes", "Caf swipes", lambda v: counted(v, "meal swipe")),
+    ("caf_streak", "Caf streak", lambda v: f"{counted(v, 'day')} in a row"),
+    ("visits", "Food runs", lambda v: counted(v, "Flex visit")),
     ("total_spend", "Flex spent", lambda v: f"${v:,.2f}"),
-    ("unique_items", "Menu explorer", lambda v: f"{v:g} different items"),
+    ("unique_items", "Menu explorer", lambda v: counted(v, "different item")),
     ("nuggets", "Nuggets eaten", lambda v: f"{v:g} nuggets"),
-    ("coffee", "Coffee drinks", lambda v: f"{v:g} coffee drinks"),
-    ("energy", "Energy drinks", lambda v: f"{v:g} energy drinks"),
-    ("desserts", "Desserts", lambda v: f"{v:g} desserts"),
+    ("coffee", "Coffee drinks", lambda v: counted(v, "coffee drink")),
+    ("energy", "Energy drinks", lambda v: counted(v, "energy drink")),
+    ("desserts", "Desserts", lambda v: counted(v, "dessert")),
 )
 MEDALS = ("🥇", "🥈", "🥉")
 
@@ -453,10 +453,10 @@ def campus_percentiles(current: dict, students: list[dict], minimum: int = CAMPU
                 "priority": priority,
             })
 
-    metric("visits", "campus diners by visits", lambda value, _: f"{value:g} visits", 2)
-    metric("caf_swipes", "Caf regulars", lambda value, _: f"{value:g} meal swipes", 3)
+    metric("visits", "campus diners by visits", lambda value, _: counted(value, "visit"), 2)
+    metric("caf_swipes", "Caf regulars", lambda value, _: counted(value, "meal swipe"), 3)
     metric("total_spend", "campus Flex spenders", lambda value, _: f"${value:,.2f} spent", 4)
-    metric("unique_items", "campus menu explorers", lambda value, _: f"{value:g} different items", 5)
+    metric("unique_items", "campus menu explorers", lambda value, _: counted(value, "different item"), 5)
 
     item_map = current.get("items") or {}
     if item_map:
@@ -472,7 +472,7 @@ def campus_percentiles(current: dict, students: list[dict], minimum: int = CAMPU
                 candidates.append({
                     **rank,
                     "label": f"{top_item} fans",
-                    "detail": f"{quantity} orders",
+                    "detail": counted(quantity, "order"),
                     "priority": 1,
                 })
 

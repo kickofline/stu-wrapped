@@ -52,8 +52,8 @@
       <div class="body center">
         <p class="eyebrow">This semester you spent</p>
         <p class="display ac" style="--fs: {{ 96 if total_spend >= 1000 else 112 }}">{{ money(total_spend) }}</p>
-        <p class="lead">on campus food across <b>{{ visits }}</b> visits.</p>
-        <p class="sub">That's {{ total_qty }} items — {{ unique_items }} different ones.</p>
+        <p class="lead">on campus food across <b>{{ visits }}</b> visit{{ 's' if visits != 1 }}.</p>
+        {% if total_qty > 1 %}<p class="sub">That's {{ total_qty }} items — {{ unique_items }} different one{{ 's' if unique_items != 1 }}.</p>{% endif %}
         {% if total_spend - flex_paid >= 0.01 %}
         <p class="sub">{{ money(flex_paid) }} of it came from Flex; {{ money(total_spend - flex_paid) }} you paid another way.</p>
         {% endif %}
@@ -196,7 +196,7 @@
       <div class="body top">
         <p class="eyebrow">You swiped into the Caf</p>
         <p class="display ac" style="--fs: 200">{{ swipes.count }}</p>
-        <p class="eyebrow">times. Mostly for {{ swipe_top_meal | lower }}.{% if meal_block %} {{ "You had " if ended }}{{ meal_block.left }} swipe{{ 's' if meal_block.left != 1 }} left on your {{ meal_block.name }} plan.{% endif %}</p>
+        <p class="eyebrow">{% if swipes.count == 1 %}time, for {% else %}times. Mostly for {% endif %}{{ swipe_top_meal | lower }}.{% if meal_block %} {{ "You had " if ended }}{{ meal_block.left }} swipe{{ 's' if meal_block.left != 1 }} left on your {{ meal_block.name }} plan.{% endif %}</p>
         {% set most = swipes.meal_totals | map(attribute='count') | max %}
         <div class="bars-list tight">
           {% for m in swipes.meal_totals %}
@@ -280,7 +280,7 @@
         {% endif %}
         {% if flex_campus is not none and (flex.ran_out or flex.runs_out) %}
         <p class="sub">You're not alone: {{ flex_campus }}% of students are on pace to run out before {{ flex.end }}.</p>
-        {% elif flex_campus is not none %}
+        {% elif flex_campus is not none and flex.pace_per_week is not none %}
         <p class="sub">{{ flex_campus }}% of students are on pace to run out before {{ flex.end }}. Not you.</p>
         {% endif %}
       </div>
@@ -401,8 +401,8 @@
           <div class="summary-fact">
             <h4>Caf vs Flex</h4>
             <div class="plan-split">
-              <p><b>{{ summary.caf_swipes }}</b><span>Caf swipes</span></p>
-              <p><b>{{ summary.flex_visits }}</b><span>Flex visits</span></p>
+              <p><b>{{ summary.caf_swipes }}</b><span>Caf swipe{{ 's' if summary.caf_swipes != 1 }}</span></p>
+              <p><b>{{ summary.flex_visits }}</b><span>Flex visit{{ 's' if summary.flex_visits != 1 }}</span></p>
             </div>
             <p class="fact-detail">{{ money(summary.flex_spend) }} spent on Flex</p>
           </div>
@@ -424,7 +424,7 @@
       <div class="body center">
         {% if viewer.owner %}
         <h2 class="display ac" style="--fs: 92">That's a<br>wrap{% if first_name %}, {{ first_name }}{% endif %}.</h2>
-        <p class="lead">{% if viewer.versus_url %}Now see how you compare with {{ viewer.versus_name }}.{% else %}See you next semester.{% endif %}</p>
+        <p class="lead">{% if viewer.versus_url %}Now see how you compare with {{ viewer.versus_name }}.{% elif ended %}See you next semester.{% else %}Come back anytime to update it.{% endif %}</p>
         <div class="outro-actions">
           {% if viewer.versus_url %}<a class="btn-primary cta-big" href="{{ viewer.versus_url }}">See you vs {{ viewer.versus_name }} →</a>{% endif %}
           <button class="{{ 'btn-secondary' if viewer.versus_url else 'btn-primary' }} js-share-link">Share my Wrapped</button>

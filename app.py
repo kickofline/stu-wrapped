@@ -332,9 +332,11 @@ def _student_summary(transactions: list, swipes: list) -> dict:
 
 def _flex_short(transactions: list, meta: dict, swipes: list) -> bool | None:
     """Whether this student's Flex runs out (or already ran out) before finals end;
-    None when there's no Flex plan to judge."""
+    None when there's no Flex plan or no pace to judge yet."""
     plan = _flex_plan(transactions, meta, swipes)
-    return None if plan is None else bool(plan.get("runs_out") or plan.get("ran_out"))
+    if plan is None or not plan["ran_out"] and plan["pace_per_week"] is None:
+        return None
+    return bool(plan.get("runs_out") or plan["ran_out"])
 
 
 def _record_run(transactions: list, swipes: list, student_id: str, metadata: dict) -> None:
@@ -451,9 +453,9 @@ def _flex_plan(transactions: list, meta: dict, swipes: list = ()) -> dict | None
         "per_week": round(balance / days_left * 7, 2),
         "pace_per_week": None, "projected_left": None, "runs_out": None, "ran_out": None,
     }
-    if dated:
-        spent = sum(flex_paid(tx) for tx in transactions)
-        pace = spent / max(1, (today - dated[0][0].date()).days + 1)  # dollars per day so far
+    days = (today - dated[0][0].date()).days + 1 if dated else 0
+    if days >= PACE_MINIMUM_DAYS:
+        pace = sum(flex_paid(tx) for tx in transactions) / days  # dollars per day so far
         plan["pace_per_week"] = round(pace * 7, 2)
         projected = balance - pace * days_left
         if projected >= 0:
@@ -596,8 +598,8 @@ def _wrap(job_id: str, tag: str, invite: dict) -> None:
                               f"have any saved for you. Come back after {_next_semester(label)}!")
         return
     if not transactions and not swipes:
-        failed("no_activity", f"We didn't find any Flex Bucks purchases or meal swipes for {label}. "
-                              "If you're not on a meal plan, there's nothing to wrap yet!")
+        failed("no_activity", f"Flex Bucks doesn't show any purchases or meal swipes for {label} yet. "
+                              "Come back after your first Caf swipe or Flex purchase!")
         return
 
     job = get_job(job_id) or {}
@@ -830,10 +832,14 @@ def index():
     if invite:
         mine_id = request.cookies.get(MINE_COOKIE)
         student_id = _student_id(invite)
+        mine = _result_meta(mine_id)
+        last_run = _load_stats()["students"].get(student_id)
         returning = {
             "first_name": _first_name(invite) if invite.get("name") else "",
-            "has_run": bool(student_id) and student_id in _load_stats().get("students", {}),
-            "wrapped_url": url_for("wrapped", share_id=mine_id) if _result_meta(mine_id) else None,
+            "has_run": last_run is not None,
+            "new_semester": last_run is not None and _summary_semester(last_run) not in (None, semester_start),
+            "wrapped_url": url_for("wrapped", share_id=mine_id) if mine else None,
+            "wrapped_label": _semester_label(mine["startdate"]) if mine and mine["startdate"] != semester_start else None,
         }
     user_agent = request.user_agent.string
     inapp = None if invite else analytics.inapp_browser(user_agent)  # setup page only
@@ -1395,7 +1401,7 @@ def og_result(share_id):
         os.makedirs(OG_DIR, exist_ok=True)
         subtitle = " · ".join(filter(None, [
             ctx["ai"]["personality"]["title"] if ctx["ai"] else None,
-            f"{ctx['swipes']['count']} Caf swipes" if ctx["swipes"] else None,
+            counted(ctx["swipes"]["count"], "Caf swipe") if ctx["swipes"] else None,
             f"${ctx['flex_paid']:,.2f} on Flex" if ctx["flex_paid"] else None,
         ]))
         heading = f"{ctx['first_name']}'s {ctx['semester_label']}" if ctx["first_name"] else ctx["semester_label"]

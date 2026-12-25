@@ -39,7 +39,7 @@
       <div>
         <p class="card-label">Starting with</p>
         <h2>{{ mine.first_name }}</h2>
-        <p>{{ mine.top_item }} · {{ mine.visits }} visits</p>
+        <p>{{ mine.top_item }} · {{ mine.visits }} visit{{ 's' if mine.visits != 1 }}</p>
       </div>
       <button class="btn-secondary" id="share-compare" type="button">Send invite</button>
     </section>

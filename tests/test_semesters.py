@@ -133,6 +133,36 @@ class SemesterTests(unittest.TestCase):
             self.assertNotIn("See you vs", self._page(f"/wrapped/{mine}", vs=fall))
             self.assertIn("See you vs Tessa", self._page(f"/wrapped/{mine}", vs=friend))
 
+    def test_flex_pace_waits_for_a_week_of_buying(self):
+        meta = {"startdate": SPRING, "enddate": "2027-01-12", "balances": {"Resident Flex": 200.0}}
+        lunch = [buy("Jan 12, 2027", price=14.0)]
+        plan = app._flex_plan(lunch, meta)
+        self.assertEqual((plan["pace_per_week"], plan["runs_out"], plan["days_left"]), (None, None, 115))
+        self.assertIsNone(app._flex_short(lunch, meta, []))
+        week = {**meta, "enddate": "2027-01-18"}
+        self.assertEqual(app._flex_plan(lunch, week)["pace_per_week"], 14.0)
+        self.assertTrue(app._flex_short(lunch, week, []))
+
+    def test_a_single_visit_reads_as_one(self):
+        share = self._run("20001", SPRING, [buy("Jan 12, 2027")], [swipe("Jan 12, 2027")])
+        page = self._page(f"/wrapped/{share}")
+        self.assertIn("across <b>1</b> visit.", page)
+        self.assertIn("time, for lunch.", page)
+        self.assertIn("2 campus food visits logged.", page)
+        for wrong in ("1 visits", "1 items", "1 orders", "See you next semester"):
+            self.assertNotIn(wrong, page)
+
+    def test_a_returning_student_is_offered_the_new_semester(self):
+        fall = self._run("10001", FALL, [buy("Oct 1, 2026")], [])
+        with mock.patch.object(app, "load_credentials", lambda tag: {"student_id": "10001", "name": "Pat Doe"}):
+            page = self._page("/", inbox="abc123", mine=fall)
+            self.assertIn("Wrap Spring 2027", page)
+            self.assertIn("View my Fall 2026 Wrapped", page)
+            spring = self._run("10001", SPRING, [buy("Jan 12, 2027")], [])
+            page = self._page("/", inbox="abc123", mine=spring)
+            self.assertIn("Update my Wrapped", page)
+            self.assertIn("View my Wrapped", page)
+
 
 if __name__ == "__main__":
     unittest.main()
